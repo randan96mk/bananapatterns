@@ -237,6 +237,12 @@ function palette() {
 
 // The chart: candles, the EMA, the pivot levels per period (a gap at each new period), the markers, the selected
 // detection's entry / stop / 1R lines. Fixed height; the tooltip shows the detection under the cursor.
+// the detection id in the URL (#/strategies/crypto/123, the Telegram alert's "open on the BTC chart" button), else null
+const selFromHash = () => {
+  const p = window.location.hash.replace(/^#\/?/, '').split('/');
+  return p[1] === 'crypto' && /^\d+$/.test(p[2] || '') ? Number(p[2]) : null;
+};
+
 function BtcChart({ data, sel, alt, live, onPick, lv = {}, shade = true, showNc = false, dstep = 300, levelsNow = null, sessNow = null, sesW = null, viewKey = "" }) {
   const box = useRef(null);
   const h = useRef(null);
@@ -520,7 +526,12 @@ export default function CryptoPage() {
   const [tf, setTf] = useState(null);
   const [range, setRange] = useState('3d');
   const [ch, setCh] = useState(null);
-  const [sel, setSel] = useState(null);
+  const [sel, setSel] = useState(selFromHash);                   // 📈 #/strategies/crypto/<id>: the alert's button lands on that detection
+  useEffect(() => {
+    const on = () => { const v = selFromHash(); if (v != null) setSel(v); };
+    window.addEventListener('hashchange', on); window.addEventListener('popstate', on);
+    return () => { window.removeEventListener('hashchange', on); window.removeEventListener('popstate', on); };
+  }, []);
   const load = () => api.getCrypto().then((x) => { setD(x); push('crypto', x); setErr(''); }).catch((e) => setErr(e.message));
   useEffect(() => { load(); }, []);
   useEffect(() => { if (live && !live.error) setD(live); }, [live]);

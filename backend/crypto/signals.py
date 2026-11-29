@@ -557,13 +557,24 @@ def fire(config, sid: int, now_ts: float, cs: list[dict], confirmed_t: Optional[
         update(sid, why="not delivered · Telegram not set up")
         return out
     data = png.read_bytes() if (png and c.snapshot) else None
-    ok = n.send(f"crypto|{sid}", KIND, text, png=data)
+    ok = n.send(f"crypto|{sid}", KIND, text, png=data, buttons=chart_button(sid))
     if ok:
         update(sid, sent_at=now_ist(), why=None)
     else:
         update(sid, why="not delivered · Telegram refused or already sent")
     out["sent"] = ok
     return out
+
+
+def chart_button(sid: int) -> Optional[list]:
+    """📈 The alert's one button: the detection on the app's BTC page (#/strategies/crypto/<id> selects it and the chart
+    jumps there), at the app's own public address (PUBLIC_BASE_URL, else the KITE_REDIRECT_URL origin: the same base the
+    Kite login links use). None while that base is only localhost (nothing to open from a phone)."""
+    from backend.kite_api.login_link import public_base_url
+    base = public_base_url()
+    if any(x in base for x in ("localhost", "127.0.0.1", "0.0.0.0")):
+        return None
+    return [("📈 open on the BTC chart", f"{base}/#/strategies/crypto/{int(sid)}")]
 
 
 def _model_gate(config) -> bool:
