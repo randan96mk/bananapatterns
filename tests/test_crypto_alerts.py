@@ -228,3 +228,18 @@ def test_history_scan_marks_past_patterns_without_sending(monkeypatch):
     assert sg.scan_history(c, days=0, now_ts=now) == {"scanned": 0, "marked": 0}
     ids = sg.process(c, T_DAY, now_ts=T_DAY + 303)                    # a live pass on the same candle adds no duplicate
     assert ids == [] and len(sg.rows("pattern = 'hammer'")) == 1
+
+
+def test_the_alert_carries_a_button_to_the_detection_on_the_btc_page(monkeypatch):
+    """📈 One button under the alert: the app's BTC page with the detection selected (#/strategies/crypto/<id>), at the
+    app's public address; none while that address is only localhost."""
+    monkeypatch.setenv("PUBLIC_BASE_URL", "https://banana.example.net/")
+    tg = telegram(monkeypatch)
+    r = _hammer(cfg(**QUIET))
+    assert tg.sent == [("photo", LINE)]
+    assert tg.buttons == [("📈 open on the BTC chart", f"https://banana.example.net/#/strategies/crypto/{r['id']}")]
+    monkeypatch.setenv("PUBLIC_BASE_URL", "http://localhost:8000")
+    assert sg.chart_button(5) is None
+    monkeypatch.delenv("PUBLIC_BASE_URL")
+    monkeypatch.setenv("KITE_REDIRECT_URL", "http://100.64.0.9:8000/api/kite/callback")
+    assert sg.chart_button(5) == [("📈 open on the BTC chart", "http://100.64.0.9:8000/#/strategies/crypto/5")]
