@@ -1467,10 +1467,13 @@ def tips_hint(h: dict, ltp: Optional[float] = None) -> str:
     lines = [f"{TIP} <b>Tip #{n} · {escape(h.get('channel') or '')} · {_tip_t(h['posted_at'])}</b>", tips_hint_body(h, call=True)]
     p = h.get("plan") or {}
     parts = [x for x in (p.get("lines") or ([p["text"]] if p.get("text") else []))
-             if not str(x).startswith(("provisional stop ", "no plan: "))]       # the stop line says it; "no plan" once, last
+             if not str(x).startswith(("provisional stop ", "no plan: ", "⚠ "))]   # the stop line says it; "no plan" once, last
     if parts or not p.get("ok", True):
         lines.append("<i>plan: " + escape(" · ".join(parts)) + "</i>"
                      + ("" if p.get("ok", True) else f"{' · ' if parts else ''}<b>no plan: {escape(p.get('why') or '')}</b>"))
+    if p.get("suspect"):                                 # 🔎 the level looks like a typo: nothing arms until the channel corrects it
+        from backend.tips import plan as pl
+        lines.append(f"<b>{escape(pl.suspect_line(p['suspect']))}</b>")
     if not h.get("tradingsymbol"):
         lines.append(f"<i>not tracked: {escape(h.get('untracked_why') or 'no instrument')}</i>")
     elif h.get("untracked_why"):

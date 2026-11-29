@@ -841,6 +841,7 @@ def _migrate_ai_notes(conn) -> None:
     """🤖 PR 2: `source_key` (the filing's seq_id / the deal group's symbol|date) and the guard that notes a source once
     per prompt version. Added with ALTER TABLE behind a PRAGMA check; nothing is dropped."""
     _add_column(conn, "ai_notes", "source_key", "TEXT")
+    _add_column(conn, "ai_jobs", "tries", "INTEGER DEFAULT 0")        # 🤖 a Tips AI job's guard retries so far (backend/ai/queue.py)
     _add_column(conn, "tips_posts", "reply_to", "INTEGER")        # 💡 the post a reply quotes (Telegram's reply-to id)
     _add_column(conn, "tips_hints", "kite", "TEXT")               # ⚡ the hint's Kite legs (JSON; Tips → Kite orders)
     _add_column(conn, "tips_posts", "media_path", "TEXT")         # 📷 the downloaded screenshot (data/tips_media/…; the file goes after 2 days)

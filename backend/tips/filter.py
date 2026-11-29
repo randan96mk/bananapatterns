@@ -237,6 +237,25 @@ def plan_post(text: str, hints: list[dict], posted: Optional[datetime] = None) -
     return None
 
 
+LEVEL_BAD = re.compile(r"\b(sl|stop\s*loss|stoploss|stop|tgts?|targets?|tg)\b", re.I)
+
+
+def level_post(text: str, hints: list[dict], posted: Optional[datetime] = None, minutes: int = 10) -> Optional[int]:
+    """🔁 A bare level line ("ABOVE 272", "abv 272", "272 above", "near 520/30", "below 410"; 5 words at most, no SL /
+    target words, no strike, no symbol) within `minutes` of an open call: the channel correcting the level it just
+    posted (27 Nov: "BUY NIFTY 26000 PE ABOVE 27", then "ABOVE 272" 20 s later). The newest open, not-taken, not-filled
+    hint wins (never a paused / avoided / closed one); with none, the newest open one (the correction is then logged
+    only). Code decides, the model is not asked. Returns the hint id, or None."""
+    t = (text or "").strip()
+    if not t or not hints or len(re.findall(r"\w+", t)) > 5:
+        return None
+    if LEVEL_BAD.search(t) or dc.STRIKE_RE.search(t) or dc.symbol_of(t) or dc.level_of(t) is None:
+        return None
+    live = [h for h in hints if not stopped(h) and _age_ok(h, posted, minutes)]
+    pick = [h for h in live if not_taken(h)] or live
+    return pick[-1]["id"] if pick else None
+
+
 def size_post(text: str, hints: list[dict], posted: Optional[datetime] = None, minutes: int = 10) -> Optional[int]:
     """A bare size post ("2 lots", "2-2 lots") within `minutes` of the newest open call that names no size (never a
     paused / closed one): that call's (26 Nov 10:53: the call, then "2 lots" as its own message)."""

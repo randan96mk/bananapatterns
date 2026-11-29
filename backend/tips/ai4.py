@@ -64,6 +64,7 @@ NO_READ = "no usable read"
 
 EVENING_JOB, EVENING_TIME = "tips_ai_evening", time(18, 35)
 WEEKLY_JOB, WEEKLY_TIME = "tips_ai_weekly", time(19, 5)
+LATE_JOB, LATE_TIME = "tips_ai_late", time(20, 5)      # the late pick-up of a 6:35 PM review the guard refused through its retries
 WEEKLY_NOW_KEY, WEEKLY_NOW_GAP_S = "tips.ai.weekly_now", 3600
 REVIEW_TG_KEY = "tips.ai.review_tg."               # + day: the evening Telegram went out
 
@@ -1083,11 +1084,13 @@ def card_view(config, h: dict) -> dict:
 
 def due(now: datetime, config, done: set, trading: bool) -> list[str]:
     """tips_ai_evening at 6:35 PM on trading days (the reviews of hints closed after 3:35 PM, and the day's Telegram);
-    tips_ai_weekly Sunday from 7:05 PM."""
+    tips_ai_weekly Sunday from 7:05 PM; tips_ai_late at 8:05 PM after the evening job (the reviews still missing)."""
     out = []
     t = now.time()
     if trading and on(config, "review") and EVENING_JOB not in done and EVENING_TIME <= t < time(23, 0):
         out.append(EVENING_JOB)
     if now.weekday() == 6 and on(config, "weekly") and WEEKLY_JOB not in done and WEEKLY_TIME <= t < time(23, 0):
         out.append(WEEKLY_JOB)
+    if trading and on(config, "review") and EVENING_JOB in done and LATE_JOB not in done and LATE_TIME <= t < time(23, 0):
+        out.append(LATE_JOB)                            # 8:05 PM: a review refused at 6:35, 6:45, 6:55 and 7:05 is queued once more
     return out

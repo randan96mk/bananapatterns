@@ -100,6 +100,17 @@ def pull(model: str, progress_cb: Optional[Callable[[float, str], None]] = None)
             progress_cb(pct, str(d.get("status") or ""))
 
 
+def _busy_http(method: str, path: str, body: dict, timeout: float) -> str:
+    """A model call marked AI-busy for the guard (backend/ai/guard.busy_begin / busy_end): the load and the generation
+    count as the model's own time, so the scheduler's tick slowed by them does not stop the AI (asks, market reads too)."""
+    from backend.ai import guard                          # guard imports this module: imported here
+    token = guard.busy_begin()
+    try:
+        return _http(method, path, body, timeout=timeout)
+    finally:
+        guard.busy_end(token)
+
+
 def generate(model: str, prompt: str, system: Optional[str] = None, json_mode: bool = True, timeout: float = 90,
              keep_alive: Union[str, int] = "10m", options: Optional[dict] = None) -> dict:
     """One non-streaming /api/generate call: {text, tokens, prompt_tokens, ms, load_ms, eval_ms, model}. `options` are
@@ -111,7 +122,7 @@ def generate(model: str, prompt: str, system: Optional[str] = None, json_mode: b
         body["options"] = dict(options)
     if json_mode:
         body["format"] = "json"
-    d = _json(_http("POST", "/api/generate", body, timeout=timeout))
+    d = _json(_busy_http("POST", "/api/generate", body, timeout=timeout))
     ns = lambda k: round((d.get(k) or 0) / 1e6)
     return {"text": d.get("response") or "", "tokens": int(d.get("eval_count") or 0),
             "prompt_tokens": int(d.get("prompt_eval_count") or 0), "ms": ns("total_duration"),
@@ -121,7 +132,7 @@ def generate(model: str, prompt: str, system: Optional[str] = None, json_mode: b
 def warm(model: str, keep_alive: Union[str, int] = "10m", timeout: float = 240) -> dict:
     """Load the model into RAM ahead of the first real job (an empty-prompt generate): the night batch pays the load
     once here instead of inside a job that then runs out of time. {ms, loaded}."""
-    d = _json(_http("POST", "/api/generate", {"model": model, "prompt": "", "keep_alive": keep_alive}, timeout=timeout))
+    d = _json(_busy_http("POST", "/api/generate", {"model": model, "prompt": "", "keep_alive": keep_alive}, timeout=timeout))
     return {"ms": round((d.get("total_duration") or 0) / 1e6), "loaded": True}
 
 

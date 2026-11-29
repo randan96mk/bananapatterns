@@ -205,6 +205,8 @@ def ingest(config, channel: str, post_id: int, posted_at, text: str, has_media: 
                     out["push"] = out["push_if_unheld"]
             except Exception:
                 logger.exception("Tips: the channel's SL not applied")
+        if out.get("match_size") and out.get("hint_id"):     # 📏 the channel's size after the fill (kite_match_size, opt-in)
+            _match_after(config, client, out, text, push)
         live = out.get("new") and source in ("live", "preview")
         held_back = None                                  # T3 / T4: pushed after the Kite step, with its outcome folded in
         if live and out.get("push") and (out.get("kind") == "hint" or (out.get("plan_line") and _auto(config))):
@@ -266,11 +268,14 @@ def ingest(config, channel: str, post_id: int, posted_at, text: str, has_media: 
         else:
             sf = flt.strong_followup(text, hints, posted)   # 💪 avoid / active / a result / a booking / wait: code, not the model
             pp = None if sf else flt.plan_post(text, hints, posted)      # 📌 "Sl 530" / "Tgt 830/880/940" for an open call lacking them
-            res = None if (pp or sf) else (flt.model_classify(config, text, hints) if model and source != "import" else None)
+            lp = None if (sf or pp) else flt.level_post(text, hints, posted)    # 🔁 "ABOVE 272" alone: the call's level corrected
+            res = None if (pp or sf or lp) else (flt.model_classify(config, text, hints) if model and source != "import" else None)
             if sf:
                 kind, hint_id = "follow_up", sf
             elif pp:
                 kind, hint_id = "follow_up", pp
+            elif lp:
+                kind, hint_id = "follow_up", lp
             elif res:
                 kind, hint_id, by, mdl, ms = res["kind"], res["hint_id"], "ai", res["model"], res["ms"]
                 if kind == "hint":
@@ -281,7 +286,7 @@ def ingest(config, channel: str, post_id: int, posted_at, text: str, has_media: 
             else:
                 kind, hint_id = flt.code_classify(text, hints)
     elif kind == "chatter" and hints:                   # "wait for next level": no trade word, still the channel's word on a call
-        sf = flt.strong_followup(text, hints, posted)
+        sf = flt.strong_followup(text, hints, posted) or flt.level_post(text, hints, posted)
         if sf:
             kind, hint_id = "follow_up", sf
     cur = conn.execute("INSERT INTO tips_posts (channel, post_id, posted_at, text, has_media, kind, hint_id, classified_by, model, ms, source, created, reply_to) "
@@ -321,10 +326,19 @@ def ingest(config, channel: str, post_id: int, posted_at, text: str, has_media: 
         h = bk.load(hint_id, conn)
         if h:
             act = pl.followup_action(text) if not repeat else {"action": "repeat", "lots": ((d or {}).get("size_hint") or {}).get("lots")}
+            fix = not repeat and source != "import" and flt.level_post(text, [h], posted) == h["id"]   # 🔁 a bare level line
+            if fix:
+                lv = dc.level_of(text) or {}
+                act = {"action": "level", "mode": lv.get("mode"), "lo": lv.get("lo"), "hi": lv.get("hi")}
+            before = {k: (dict(h[k]) if isinstance(h.get(k), dict) else h.get(k)) for k in ("symbol", "strike", "opt_type", "entry")}
             now = posted                                     # the post's own time (Telegram's clock, ~1 s behind)
             cst = channel_stop_of(h, text, posted, act)      # 🛑 the channel's SL over a provisional / your stop
             filled = complete_plan(config, h, text, posted, act)   # "SL 410 / TGT 520/550/600+" posted after the call
             done = repeat_line(h, filled) if repeat else filled
+            if fix:
+                done = correct_level(config, h, text, posted) or done
+                if (h.get("entry") or {}) != (before.get("entry") or {}) and (h.get("entry") or {}).get("corrected_from") is not None:
+                    out["corrected"] = before                # ⚡ an armed Kite entry is re-checked (kite_after → kite_auto)
             if source == "import":
                 bk.event(h, posted, f'channel: "{text[:80]}"', "channel")
                 line = "follow-up"
@@ -341,11 +355,14 @@ def ingest(config, channel: str, post_id: int, posted_at, text: str, has_media: 
             sz = resize_hint(config, h, act, posted)
             if sz:
                 line = f"{line} · {sz}"
+            ms = match_wanted(config, h, act) if source != "import" else None
+            if ms:                                           # 📏 kite_match_size: matched after the post is stored (the Kite lock)
+                out["match_size"] = ms
             bk.save(h, conn)
             out["line"] = line
             out["act"], out["text"], out["at"] = act, text, posted.isoformat(timespec="seconds")
             out["plan_line"] = filled
-            out["quiet"] = quiet_followup(config, h, act, text, line, bool(filled or cst is not None or sz))
+            out["quiet"] = quiet_followup(config, h, act, text, line, bool(filled or cst is not None or sz or fix or ms))
             if push and source in ("live", "preview") and config.tips.push_followups and not out["quiet"]:
                 from backend.alerts import messages as msg
                 fu = (f"tips|fu|{channel}|{post_id}", msg.tips_followup(h, text, line, now, act))
@@ -439,6 +456,8 @@ def kite_after(config, client, out: dict, push: bool = True, fold: Optional[str]
         if (datetime.now(IST) - now).total_seconds() > PUSH_MAX_AGE_S:
             return None                                    # a caught-up old post never moves a Kite order
         loud = push and not out.get("quiet")               # 🔕 a quiet follow-up (push_level normal): the card log only
+        if out.get("kind") == "follow_up" and out.get("hint_id") and out.get("corrected"):
+            ka.on_edited(config, client, out["hint_id"], out["corrected"], now, notify=loud, why="the channel's correction")
         if out.get("kind") == "follow_up" and out.get("hint_id") and out.get("act") and out.get("channel_stop") is None:
             kline = ka.on_followup(config, client, out["hint_id"], out["act"], out.get("text") or "", now, notify=loud)
             try:                                           # 🤖 the AI second opinion (informational: never acts)
@@ -464,6 +483,8 @@ def resize_hint(config, h: dict, act: dict, posted: datetime) -> Optional[str]:
         return None                                     # 🔁 the call again: fills a size the hint lacks, never changes one
     k = h.get("kite") if isinstance(h.get("kite"), dict) else {}
     if h.get("taken") or k.get("state") in ("entered", "closed"):
+        if match_wanted(config, h, act):
+            return None                                 # 📏 kite_match_size on: the match (or its refusal) is the line
         return f"size {n} lots logged (already filled)"
     if str(getattr(config.tips, "kite_size_mode", "post")) != "post":
         return f"size {n} lots noted (kite_size_mode {config.tips.kite_size_mode})"
@@ -471,6 +492,134 @@ def resize_hint(config, h: dict, act: dict, posted: datetime) -> Optional[str]:
     h["size_hint"] = {"lots": int(n)}
     bk.event(h, posted, f"size from the channel: {int(n)} lot{'s' if int(n) != 1 else ''}" + (f" (was {old})" if old else ""), "channel")
     return f"size → {int(n)} lots"
+
+
+def match_wanted(config, h: dict, act: Optional[dict]) -> Optional[dict]:
+    """📏 tips.kite_match_size (off by default): a size post ("2 lots" / "2-2 lots" / "buy 2 lots here") on a hint
+    entered on Kite whose lots × kite_lot_multiplier are more than the lots filled → {lots (the channel's), missing (the
+    lots to buy)}, else None (today's "logged only")."""
+    if not bool(getattr(config.tips, "kite_match_size", False)):
+        return None
+    a = (act or {}).get("action")
+    n = (act or {}).get("lots")
+    if a not in ("size", "active") or not n:
+        return None
+    k = h.get("kite") if isinstance(h.get("kite"), dict) else {}
+    if k.get("state") != "entered" or int(k.get("qty_open") or 0) <= 0:
+        return None
+    from backend.tips import sizing
+    want = int(n) * sizing.mult_of(config)
+    have = int(k.get("lots") or 0)
+    return {"lots": int(n), "missing": want - have} if want > have else None
+
+
+def _match_after(config, client, out: dict, text: str, push: bool) -> None:
+    """📏 The size match after the post is stored (kite_orders.match_size under the Kite lock); its line joins the
+    follow-up's line and its Telegram message. Never raises; never a model call."""
+    ms = out["match_size"]
+    try:
+        from backend.tips import kite_orders as ko
+        at = datetime.fromisoformat(out["at"])
+        if (datetime.now(IST) - at).total_seconds() > PUSH_MAX_AGE_S:
+            ln = "size not matched: an old post"
+        else:
+            ln = ko.match_size(config, client, bk.load(out["hint_id"]) or {}, ms["missing"], at, by="channel", channel_lots=ms["lots"])
+    except Exception:
+        logger.exception("Tips: the size match failed")
+        ln = "size not matched: an error (see the log)"
+    out["line"] = f"{out.get('line')} · {ln}" if out.get("line") else ln
+    if isinstance(out.get("act"), dict):
+        out["act"]["matched"] = True                    # kite_auto does not log the size a second time
+    if out.get("push") and str(out["push"][0]).startswith("tips|fu|"):
+        from backend.alerts import messages as msg
+        h = bk.load(out["hint_id"]) or {}
+        out["push"] = (out["push"][0], msg.tips_followup(h, text, out["line"], datetime.fromisoformat(out["at"]), out.get("act")))
+
+
+def correct_level(config, h: dict, text: str, posted: datetime) -> Optional[str]:
+    """🔁 The channel's bare level line ("ABOVE 272" 20 s after "… ABOVE 27", 27 Nov): the call's entry becomes the new
+    level (the mode follows the word; the level kind stays premium unless the new level is index-sized), the old one kept
+    in entry.corrected_from, a suspect level cleared, the plan rebuilt (a provisional stop recomputed from the new level)
+    and the record run (and a paper take still waiting) restarted when nothing has filled. After a fill: logged only.
+    Returns the line, or None when the text is no level."""
+    lv = dc.level_of(text)
+    if not lv:
+        return None
+    e0 = dict(h.get("entry") or {})
+    k = h.get("kite") if isinstance(h.get("kite"), dict) else {}
+    pos = h.get("pos") or {}
+    new_txt = pl.fmt(lv["lo"]) + (f"–{pl.fmt(lv['hi'])}" if lv["mode"] == "zone" else "")
+    if (h.get("taken") and pos.get("state") in ("open", "closed")) or k.get("state") in ("entered", "closed"):
+        return f"level {new_txt} noted (already filled)"
+    mode = lv.get("mode") or e0.get("mode") or "at"
+    old_txt = pl.fmt(e0.get("lo")) + (f"–{pl.fmt(e0.get('hi'))}" if e0.get("mode") == "zone" else "") if e0.get("lo") is not None else "market"
+    if (e0.get("mode"), e0.get("lo"), e0.get("hi")) == (mode, lv["lo"], lv["hi"]) and not e0.get("suspect"):
+        return f"entry {new_txt} again (the channel's level) · nothing new"
+    e = {**e0, "mode": mode, "lo": lv["lo"], "hi": lv["hi"], "corrected_from": e0.get("lo")}
+    e.pop("suspect", None)
+    e["when_comes"] = bool(e0.get("when_comes")) if mode in ("at", "zone") else False
+    if dc.level_kind(text, lv["lo"], h.get("strike"), h.get("symbol")) == "spot":
+        e["level_kind"] = "spot"
+        e["index"] = h.get("symbol") if h.get("symbol") in dc.INDEX_LEVELS else (h.get("symbol") or "spot")
+    else:
+        e["level_kind"] = "premium"
+        e.pop("index", None)
+    e["needs_activation"] = bool(e.get("wait_words") and mode in ("at", "zone", "market"))
+    h["entry"] = e
+    if pl.stop_src(h.get("stop")) == "provisional":     # 🛑 the provisional stop came from the wrong level: built again
+        h["stop"] = {"kind": "none", "value": None}
+    h["plan"] = pl.build(h, config.tips, posted)
+    run = h.get("run") or {}
+    h["run"] = pl.new_run(h["plan"])
+    for key in ("allowed", "paused", "seen"):
+        if run.get(key):
+            h["run"][key] = run[key]
+    if h.get("taken") and pos.get("state") == "armed":   # a paper take still waiting: it waits for the new level
+        prun = pos.get("run") or {}
+        pos["run"] = pl.new_run(h["plan"])
+        pos["run"]["allowed"], pos["run"]["paused"] = bool(prun.get("allowed")), bool(prun.get("paused"))
+    bk.refresh(h)
+    line = f"entry {old_txt} → {new_txt} (the channel's correction)"
+    if not h["plan"]["ok"]:
+        line += f" · still no plan: {h['plan']['why']}"
+    return line
+
+
+def check_level(config, h: dict, ltp: Optional[float] = None) -> Optional[str]:
+    """🔎 tips.kite_level_check: marks h["entry"]["suspect"] when the level cannot be right (plan.level_suspect: against
+    `ltp`, else the first LTP seen, else the channel's SL / first target). A corrected level is taken as posted. The
+    reason, or None."""
+    e = h.get("entry") or {}
+    if e.get("corrected_from") is not None or e.get("suspect") or (e.get("mode") or "market") == "market":
+        return e.get("suspect")
+    if ltp is not None:
+        e["checked_ltp"] = float(ltp)
+    why = pl.level_suspect(e, ltp if ltp is not None else e.get("checked_ltp"), h, config.tips)
+    if why:
+        e["suspect"] = why
+    h["entry"] = e
+    return why
+
+
+def ingest_ltp(config, h: dict, client, posted: datetime, source: str) -> Optional[float]:
+    """The premium at the post (one quote read) for the level check when the post carries no SL / target to check the
+    level against: live posts, the level check on, a logged-in client, a contract, its market open. None otherwise."""
+    e = h.get("entry") or {}
+    if source not in ("live", "preview") or not bool(getattr(config.tips, "kite_level_check", True)):
+        return None
+    if (e.get("mode") or "market") == "market" or pl.is_spot(e) or (h.get("stop") or {}).get("value") is not None or h.get("targets"):
+        return None
+    if client is None or not getattr(client, "has_token", False) or not hasattr(client, "quote") or getattr(client, "dry", False):
+        return None
+    key = tr.quote_key(h)
+    if not key or not tr.session_open(h.get("exchange"), posted):
+        return None
+    try:
+        v = ((client.quote([key]) or {}).get(key) or {}).get("last_price")
+        return float(v) if v else None
+    except Exception as exc:
+        logger.info("Tips: the quote for the level check failed: %s", str(exc)[:120])
+        return None
 
 
 def channel_stop_of(h: dict, text: str, posted: datetime, act: Optional[dict]) -> Optional[float]:
@@ -523,6 +672,8 @@ def complete_plan(config, h: dict, text: str, posted: datetime, act: Optional[di
         bits.append(f"targets revised {old_tg} → " + "/".join(pl.fmt(t) for t in tg) + ("+" if d.get("open_ended") else ""))
     if not bits:
         return None
+    if not h.get("taken") and (h.get("run") or {}).get("state") in (None, "waiting"):
+        check_level(config, h)                          # 🔎 the channel's SL / targets: a reference for the level
     h["plan"] = pl.build(h, config.tips, posted)
     run = h.get("run") or {}
     if not h.get("taken") and run.get("state") in (None, "waiting"):
@@ -540,6 +691,8 @@ def new_hint(config, conn, channel: str, post_id: int, posted: datetime, text: s
     h["exchange"] = tr.exchange_of(h)
     day, _ = pl.plan_day(posted, h["exchange"])
     tr.resolve(h, None, day)                           # the stored contracts only: the tracker loads a missing dump
+    if source in ("live", "preview"):                  # 🔎 a level that cannot be right waits for the channel's correction
+        check_level(config, h, ingest_ltp(config, h, client, posted, source))
     h["plan"] = pl.build(h, config.tips, posted)
     if source == "import" and day < datetime.now(IST).date():
         h.update(status="expired", tracked=False, untracked_why="history · no quotes")
@@ -561,6 +714,8 @@ def new_hint(config, conn, channel: str, post_id: int, posted: datetime, text: s
             if pst.get("src") == "provisional" and h["plan"]["ok"] else "")
     bk.event(h, posted, "💡 hint posted · " + how + (f" · {exp}" if exp else "") + prov + ("" if h["plan"]["ok"] else f" · no plan: {h['plan']['why']}")
              + (f" · index {h['symbol']} read from the strike level (the post named none)" if (d.get("decoded") or {}).get("symbol") == "strike" else ""), "code")
+    if (h.get("entry") or {}).get("suspect"):
+        bk.event(h, posted, f"⚠ {h['entry']['suspect']} · waiting for the channel's correction · nothing arms", "code")
     for a in h.get("adds") or []:                       # 📏 the call's own add: always on the card, never an order by default
         bk.event(h, posted, add_line(config, a), "code")
     for k in ("taken", "tracked", "open_ended"):

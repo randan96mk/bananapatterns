@@ -1430,6 +1430,14 @@ the guard, the breaker, the queue, the downloads and a test prompt. No Queue / N
   queued / running / done / failed / skipped, ms, tokens, error, note; never deleted), deduped on (kind, key) while
   queued or running, each job under the guard with `timeout_s`; `max_queue` (200) waiting at most. Table `ai_notes` is
   created now (empty; PR 2 fills it).
+- **Retries and the model's own time**: a Tips AI job (`tips_ai_review` / `_weekly` / `_grade` / `_preflight`) the guard
+  refuses for a passing reason (busy tick, low RAM, breaker) stays queued and is looked at again every 10 minutes, 3
+  times at most (`ai_jobs.tries`; the note says "waiting · <why> · retry 2 of 3 at 4:00 PM"), then is skipped "after 3
+  retries · <why>"; the night batch (`Scheduler.run_ai_tips_review`, after the evening job and on "Re-run tonight")
+  queues again any review of the day still missing, and the last one written sends the day's Telegram once. Every queue
+  job and every model call (`client.generate` / `warm`) is marked busy, and the tick gauge takes that time off:
+  `server()` has `app_tick_ms` (what the guard uses), `app_tick_raw_ms` and `app_tick_text` ("tick 0.4 s (2.3 s raw,
+  model busy)").
 - **Test prompt** (the page's "Send a test prompt", `POST /api/ai/test`): the day model answers
   `{"ok": true, "word": "banana"}` through the queue; the reply, the time it took and ok / failed are kept as the last
   test.
@@ -2001,6 +2009,29 @@ reads its tables. Every number comes from code (quotes); the channel's "target d
   a day per exchange into `tips_instruments`; quotes every 5 s while a hint is open or waiting (60 s otherwise) into
   `tips_quotes` (thinned to one a minute after the hint closes), in its own thread. Without the market-data login the
   hints show `tracked: false · untracked_why: "log in"`.
+- **Level corrections and typos** (27 Nov: "BUY NIFTY 26000 PE ABOVE 27" with the premium at 276, then "ABOVE 272" as
+  its own line 20 s later). A bare level line ("ABOVE 272", "abv 272", "272 above", "near 520/30", "below 410": five
+  words at most, no SL / target words, no strike) within 10 minutes of an open call is the channel's **correction**, by
+  code (`filter.level_post`, before the model): the newest open, not-taken call's entry becomes the new level (the mode
+  follows the word), the old one is kept (`entry.corrected_from`), the plan is rebuilt (a provisional stop recomputed
+  from the new level), the record run restarts and the card / Telegram say "entry 27 → 272 (the channel's correction)";
+  an armed Kite entry is cancelled and auto re-arms it by its own rules. After a fill it is logged only ("level 272
+  noted (already filled)"). The "entry reached" line is keyed by the level, so a reach on the wrong level never blocks
+  the new one. **A level that cannot be right waits** (`tips.kite_level_check`, on by default): a premium level under a
+  quarter of, or over four times, the live premium (the quote at the post when the post names no SL / targets, else the
+  first quote the tracker sees; with no quote, under a quarter of the channel's SL or first target) gets "no plan: level
+  looks truncated · waiting for a correction": nothing arms, no provisional stop, no "entry reached", the card reads
+  WAITING FOR A CORRECTION and the new call's message adds "⚠ level 27 looks truncated · waiting for the channel's
+  correction". The channel's SL / targets are still stored; the correction clears it.
+- **Match the channel's size after the fill** (`tips.kite_match_size`, **off by default**: adding after the fill is
+  averaging). Off, a size posted after our Kite entry filled is logged only ("size 2 lots logged (already filled)").
+  On, a size post ("2 lots") within `kite_match_size_min` minutes (default 2) of the fill buys the missing lots (the
+  channel's lots × `kite_lot_multiplier` − the lots filled) ONCE at MARKET, only while the price is within
+  `kite_match_size_band` % (default 1) of the fill, inside `kite_max_lots`, `kite_risk_per_trade` at the stop for the
+  combined position and the day's guards (login, market, mode, kill switch, loss cap); it is the hint's one "add" leg
+  (tag, order row, ledger), so on its fill the entry becomes the average and the resting SL's quantity goes up to the
+  total. The line: "size matched: +1 lot at 274.5 (channel 2 lots)" or "size not matched: price 2.3 % from the fill" /
+  "… over kite_max_lots" / "… 3 min after the fill (limit 2)". A dry run uses the simulator. No model call anywhere.
 
 **What is automatic, what is not**
 - Automatic: storing and sorting posts, decoding, planning, the record, and — **only for hints you took** — the paper
