@@ -212,7 +212,8 @@ class Scheduler:
             self._stop.wait(30)
 
     def tick(self, now: Optional[datetime] = None) -> list[str]:
-        """One pass: every due job runs; how long it took goes to the AI guard (`ai.guard.record_tick`)."""
+        """One pass: every due job runs; how long it took goes to the AI guard (`ai.guard.record_tick`, with the tick's
+        start so the time the model itself kept the box busy is left out)."""
         import time as _t
         t0 = _t.monotonic()
         try:
@@ -220,7 +221,7 @@ class Scheduler:
         finally:
             try:
                 from backend.ai import guard as ai_guard
-                ai_guard.record_tick((_t.monotonic() - t0) * 1000)
+                ai_guard.record_tick((_t.monotonic() - t0) * 1000, t0)    # less the model's own busy time inside it
             except Exception:                               # the gauge never breaks the scheduler
                 pass
 
@@ -384,6 +385,7 @@ class Scheduler:
             out["ai_suggest"] = self.run_ai_suggest(now)  # 🤖 suggestions: for the next session (FIFO: after the notes)
             out["ai_view"] = self.run_ai_view(now)        # 🤖 AI view: a rating beside every suggested stock (after the suggestions)
             out["ai_week_story"] = self.run_ai_week_story(now)   # 📖 the last closed week's story when Sunday's was missed (after the ratings)
+            out["ai_tips_review"] = self.run_ai_tips_review(now)  # 🤖 a Tips review the guard skipped by day is queued again
         return out
 
     def rerun_night(self, now: datetime) -> dict:
@@ -392,7 +394,8 @@ class Scheduler:
         skipped. Each step queues only what is still missing (a filing already noted, a name already rated, a job already
         queued is not repeated); the guard decides at run time."""
         return {"ai_notes": self.run_ai_notes(now), "ai_why": self.run_ai_why(now), "ai_suggest": self.run_ai_suggest(now),
-                "ai_view": self.run_ai_view(now), "ai_week_story": self.run_ai_week_story(now)}
+                "ai_view": self.run_ai_view(now), "ai_week_story": self.run_ai_week_story(now),
+                "ai_tips_review": self.run_ai_tips_review(now)}
 
     def rerun_if_skipped(self, now: Optional[datetime] = None) -> dict:
         """At start-up (a deploy restarts the app): when the night window is open and today's night jobs were skipped
@@ -458,6 +461,25 @@ class Scheduler:
             return week_story.enqueue_due(self.state.config, now, self.notifier())
         except Exception as exc:
             logger.exception("AI week story enqueue failed")
+            return {"status": "failed", "error": str(exc)[:200]}
+
+    def run_ai_tips_review(self, now: datetime) -> dict:
+        """🤖 The night batch picks up the Tips reviews still missing (one the guard skipped at 3:40 or 6:35 PM): every
+        closed Kite hint of the day without a written review is queued again (ai4.review_day is idempotent: a written
+        review returns nothing, a pending row is queued again on the same key). The review that is written last sends the
+        day's Telegram (ai4.send_review_day, once a day). Past midnight the day is the one the night belongs to (the
+        hint's close day). Never raises."""
+        if not self.state.config.ai.enabled:
+            return {"status": "off"}
+        try:
+            from backend.tips import ai4
+            when = now
+            if now.time() < hm(self.state.config.ai.night_end):           # 1 AM: the reviews of the day just ended
+                when = datetime.combine(now.date() - timedelta(days=1), time(23, 59, 59), tzinfo=now.tzinfo or IST)
+            ids = ai4.review_day(self.state.config, when, notify=True)
+            return {"status": "ok", "queued": ids, "day": when.date().isoformat()}
+        except Exception as exc:
+            logger.exception("Tips AI night review pick-up failed")
             return {"status": "failed", "error": str(exc)[:200]}
 
     def run_archive(self, now: datetime) -> dict:
@@ -572,6 +594,16 @@ class Scheduler:
             return {"status": "failed", "error": str(exc)[:200]}
         self.record(mr.SCORE_JOB, today, "ok", f"{res['scored']} read(s) scored · {res['missing']} missing · {res['waiting']} waiting", started)
         return {"status": "ok", **res}
+
+    def run_tips_ai_late(self, now: datetime) -> dict:
+        """🤖 8:05 PM: a review the 6:35 PM job queued that the guard refused through all its retries (10 min × 3) is queued
+        once more (ai4.review_day is idempotent; the written ones return nothing). Never raises."""
+        from backend.tips import ai4
+        today, started = now.date(), now_ist()
+        res = self.run_ai_tips_review(now)
+        self.record(ai4.LATE_JOB, today, "failed" if res.get("status") == "failed" else "ok",
+                    res.get("error") or f"{len(res.get('queued') or [])} review(s) queued again", started)
+        return res
 
     def run_tips_ai_weekly(self, now: datetime) -> dict:
         """🤖 Sunday 7:05 PM: the weekly channel profile per channel with a call in the week just ended. Never raises."""

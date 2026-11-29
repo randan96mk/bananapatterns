@@ -130,7 +130,7 @@ def test_config_defaults_and_section():
 def test_tables_exist_and_are_empty():
     with get_db() as conn:
         cols = lambda t: [r[1] for r in conn.execute(f"PRAGMA table_info({t})")]
-        assert cols("ai_jobs") == ["id", "created", "started", "finished", "kind", "key", "model", "status", "ms", "tokens", "error", "note"]
+        assert cols("ai_jobs") == ["id", "created", "started", "finished", "kind", "key", "model", "status", "ms", "tokens", "error", "note", "tries"]
         assert cols("ai_notes") == ["id", "created", "day", "kind", "symbol", "book", "severity", "title", "text", "data", "model", "prompt_version", "ms", "source_key"]
         assert conn.execute("SELECT COUNT(*) FROM ai_notes").fetchone()[0] == 0
         with pytest.raises(Exception):                                                 # the status check holds
@@ -183,7 +183,8 @@ def test_client_errors_are_ai_errors(monkeypatch):
 def test_server_gauge_and_tick(ollama):
     ollama.loaded = [NIGHT]
     s = guard.server()
-    assert s == {"ram_total_gb": 23.0, "ram_free_gb": 12.0, "load1": 0.5, "cpu_pct": 12.0, "ai_ram_mb": 5000, "app_tick_ms": 120.0}
+    assert s == {"ram_total_gb": 23.0, "ram_free_gb": 12.0, "load1": 0.5, "cpu_pct": 12.0, "ai_ram_mb": 5000, "app_tick_ms": 120.0,
+                 "app_tick_raw_ms": 120.0, "app_tick_text": "tick 0.1 s"}
     guard.record_tick(2500.4)
     assert guard.tick_ms() == 2500.4 and guard.server()["app_tick_ms"] == 2500.4
     ollama.fail = "down"
@@ -364,7 +365,7 @@ def test_summary_shape(ollama, cfg):
                       "notes", "testset"}                                     # PR 2: notes, testset; PR 3 adds its own keys below
     assert {"brief", "asks"} <= set(s)                                                                   # 🤖 brief / 🤖 ask
     assert s["switches"] == {"enabled": True, "night_batch": True, "day_answers": True, "stopped": False}
-    assert set(s["server"]) == {"ram_total_gb", "ram_free_gb", "load1", "cpu_pct", "ai_ram_mb", "app_tick_ms"}
+    assert set(s["server"]) == {"ram_total_gb", "ram_free_gb", "load1", "cpu_pct", "ai_ram_mb", "app_tick_ms", "app_tick_raw_ms", "app_tick_text"}
     assert s["models"]["night"] == {"name": NIGHT, "present": True, "size_gb": 4.7} and s["models"]["day"]["present"] and s["models"]["loaded"] == []
     assert set(s["models"]["pull"]) == {"running", "model", "pct", "done", "error", "at"}
     assert s["breaker"] == {"open": False, "until": None, "failures": 0, "text": "closed"}
@@ -626,10 +627,10 @@ def test_rerun_night_and_rerun_after_a_start(monkeypatch, cfg):
     st = St(cfg)
     sch = jobs.Scheduler(st, notifier_factory=lambda c: type("N", (), {"send": lambda *a, **k: False, "system": lambda *a, **k: None, "hold": None})())
     calls = []
-    for name in ("run_ai_notes", "run_ai_why", "run_ai_suggest", "run_ai_view", "run_ai_week_story"):
+    for name in ("run_ai_notes", "run_ai_why", "run_ai_suggest", "run_ai_view", "run_ai_week_story", "run_ai_tips_review"):
         monkeypatch.setattr(sch, name, lambda now, _n=name: calls.append(_n) or {"queued": 1})
     out = sch.rerun_night(at("20:00"))
-    assert set(out) == {"ai_notes", "ai_why", "ai_suggest", "ai_view", "ai_week_story"} and len(calls) == 5
+    assert set(out) == {"ai_notes", "ai_why", "ai_suggest", "ai_view", "ai_week_story", "ai_tips_review"} and len(calls) == 6
     calls.clear()
     monkeypatch.setattr(guard, "night_window", lambda now, config: False)
     assert sch.rerun_if_skipped(at("20:05"))["status"] == "not now" and calls == []
@@ -640,7 +641,7 @@ def test_rerun_night_and_rerun_after_a_start(monkeypatch, cfg):
                      (at("18:45").isoformat(),))
         conn.execute("INSERT INTO ai_jobs (created, kind, key, status, error) VALUES (?, 'night', 'old', 'skipped', 'full stop')", (at("18:46").isoformat(),))
     r = sch.rerun_if_skipped(at("20:05"))
-    assert r["status"] == "requeued" and r["skipped"] == 1 and len(calls) == 5          # the full-stop skip does not count
+    assert r["status"] == "requeued" and r["skipped"] == 1 and len(calls) == 6          # the full-stop skip does not count
     cfg.ai.enabled = False
     assert sch.rerun_if_skipped(at("20:06"))["status"] == "not now"
     cfg.ai.enabled = True

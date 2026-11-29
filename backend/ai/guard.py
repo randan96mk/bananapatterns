@@ -1,7 +1,9 @@
 """The guard: is AI work allowed right now? `server()` reads the box (RAM, load, CPU from /proc, the AI's RAM from
 /api/ps, the scheduler's last tick), `allowed(kind, now, config)` says ok / why not, and the breaker opens for
 `breaker_minutes` after `breaker_failures` failures in a row (state in app_settings `ai.breaker`). The scheduler's
-tick calls `record_tick(ms)` every time it runs; the full stop lives in app_settings `ai.stopped`."""
+tick calls `record_tick(ms, t0)` every time it runs; the time the model itself kept the box busy inside that tick
+(`busy_begin` / `busy_end` around every job and every model call) is taken off before the guard reads it, so the guard
+never trips on the very work it protects; the full stop lives in app_settings `ai.stopped`."""
 
 import json
 import threading
@@ -30,10 +32,58 @@ TICK_FRESH_S = 120.0                      # a slow tick counts against the AI on
 _tick_at: Optional[float] = None
 
 
-def record_tick(ms: float) -> None:
-    """Called by jobs.Scheduler.tick with how long the tick took."""
-    global _tick_ms, _tick_at
-    _tick_ms = round(float(ms), 1)
+BUSY_KEEP = 10                            # the AI-busy intervals kept (monotonic [start, end]; end None while busy)
+_busy: list = []
+_busy_lock = threading.Lock()
+_tick_raw_ms: Optional[float] = None
+
+
+def busy_begin() -> list:
+    """The model starts working (a queue job, a generate call): a new busy interval; hand it back to `busy_end`."""
+    iv = [_time.monotonic(), None]
+    with _busy_lock:
+        _busy.append(iv)
+        while len(_busy) > BUSY_KEEP:                    # drop the oldest finished one first (an open one still counts)
+            done = next((x for x in _busy if x[1] is not None), None)
+            _busy.remove(done if done is not None else _busy[0])
+    return iv
+
+
+def busy_end(token: Optional[list] = None) -> None:
+    """The model's work ended: closes `token` (or the latest open interval)."""
+    with _busy_lock:
+        iv = token if token is not None else next((x for x in reversed(_busy) if x[1] is None), None)
+        if iv is not None and iv[1] is None:
+            iv[1] = _time.monotonic()
+
+
+def busy_overlap_ms(t0: float, t1: Optional[float] = None) -> float:
+    """How much of [t0, t1] (monotonic; t1 now) the model was busy: the union of the busy intervals, clipped."""
+    t1 = _time.monotonic() if t1 is None else t1
+    with _busy_lock:
+        spans = sorted((max(a, t0), min(b if b is not None else t1, t1)) for a, b in _busy)
+    total, cur_a, cur_b = 0.0, None, None
+    for a, b in spans:
+        if b <= a:
+            continue
+        if cur_b is None or a > cur_b:
+            if cur_b is not None:
+                total += cur_b - cur_a
+            cur_a, cur_b = a, b
+        else:
+            cur_b = max(cur_b, b)
+    if cur_b is not None:
+        total += cur_b - cur_a
+    return total * 1000
+
+
+def record_tick(ms: float, t0: Optional[float] = None) -> None:
+    """Called by jobs.Scheduler.tick with how long the tick took and, as `t0`, its monotonic start: the model's own busy
+    time inside [t0, now] is taken off (the raw figure is kept as `tick_raw_ms`). No t0: the raw figure."""
+    global _tick_ms, _tick_at, _tick_raw_ms
+    raw = round(float(ms), 1)
+    adj = raw if t0 is None else round(max(0.0, raw - busy_overlap_ms(float(t0))), 1)
+    _tick_raw_ms, _tick_ms = raw, adj
     _tick_at = _time.monotonic()
 
 
@@ -45,6 +95,24 @@ def tick_fresh() -> bool:
 
 def tick_ms() -> Optional[float]:
     return _tick_ms
+
+
+def tick_raw_ms() -> Optional[float]:
+    return _tick_raw_ms
+
+
+def _model_busy(adj, raw) -> bool:
+    return adj is not None and raw is not None and abs(float(raw) - float(adj)) >= 50
+
+
+def tick_text(srv: Optional[dict] = None) -> Optional[str]:
+    """'tick 0.4 s (2.3 s raw, model busy)' when the model's own time was taken off, else 'tick 0.4 s'; None unmeasured."""
+    srv = srv if srv is not None else {"app_tick_ms": _tick_ms, "app_tick_raw_ms": _tick_raw_ms}
+    adj, raw = srv.get("app_tick_ms"), srv.get("app_tick_raw_ms")
+    if adj is None:
+        return None
+    out = f"tick {float(adj) / 1000:.1f} s"
+    return out + (f" ({float(raw) / 1000:.1f} s raw, model busy)" if _model_busy(adj, raw) else "")
 
 
 # --- the box ---------------------------------------------------------------------------------------------------------
@@ -94,9 +162,12 @@ def _ai_ram_mb() -> Optional[int]:
 
 
 def server() -> dict:
-    """{ram_total_gb, ram_free_gb, load1, cpu_pct, ai_ram_mb, app_tick_ms}: the gauge the guard and the page read."""
+    """{ram_total_gb, ram_free_gb, load1, cpu_pct, ai_ram_mb, app_tick_ms, app_tick_raw_ms, app_tick_text}: the gauge
+    the guard and the page read. app_tick_ms is the tick less the model's own busy time (what the guard uses), raw the
+    tick as measured; the text says both when they differ ("tick 0.4 s (2.3 s raw, model busy)")."""
     out = _meminfo()
-    out.update(load1=_load1(), cpu_pct=_cpu_pct(), ai_ram_mb=_ai_ram_mb(), app_tick_ms=_tick_ms)
+    out.update(load1=_load1(), cpu_pct=_cpu_pct(), ai_ram_mb=_ai_ram_mb(), app_tick_ms=_tick_ms, app_tick_raw_ms=_tick_raw_ms)
+    out["app_tick_text"] = tick_text(out)
     return out
 
 
@@ -214,7 +285,9 @@ def allowed(kind: str, now: Optional[datetime] = None, config: Optional[AppConfi
     if srv.get("ram_free_gb") is not None and srv["ram_free_gb"] < float(c.min_free_ram_gb):
         return False, f"free RAM {srv['ram_free_gb']:.1f} GB under {c.min_free_ram_gb:g} GB"
     if srv.get("app_tick_ms") is not None and srv["app_tick_ms"] > float(c.slow_tick_s) * 1000 and tick_fresh():
-        return False, f"app tick {srv['app_tick_ms'] / 1000:.1f} s over {c.slow_tick_s:g} s"
+        raw = srv.get("app_tick_raw_ms")
+        extra = f" ({raw / 1000:.1f} s raw)" if _model_busy(srv["app_tick_ms"], raw) else ""
+        return False, f"app tick {srv['app_tick_ms'] / 1000:.1f} s over {c.slow_tick_s:g} s{extra}"
     if kind == "night" and (not c.night_batch or not night_window(now, config)):
         return False, "night batch off" if not c.night_batch else f"outside the night window (evening job's end to {ampm(c.night_end)})"
     if kind == "day" and (not c.day_answers or not day_window(now)):
