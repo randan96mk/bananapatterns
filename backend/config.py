@@ -564,6 +564,11 @@ class TipsConfig:
     kite_t2_part: str = "all"              # 🎯 at T2 when the post names a 3rd target: all = close at T2 (today's rule) | half =
                                            # floor(open lots ÷ 2) | one = one lot; the rest rides to T3 with the stop at T1
     kite_follow_adds: bool = False         # follow the channel's "add 2 lots near 660": ONE extra LIMIT after the fill (opt-in)
+    kite_level_check: bool = True          # 🔎 a premium level under ¼ or over 4× the live premium (or under ¼ of the channel's
+                                           # SL / first target) waits for the channel's correction: nothing arms, no "entry reached"
+    kite_match_size: bool = False          # 📏 opt-in: the channel's size posted right after the fill ("2 lots") bought at MARKET
+    kite_match_size_min: int = 2           # ... only within this many minutes of the fill (1 … 10)
+    kite_match_size_band: float = 1.0      # ... and only while the price is within this % of the fill price (0.2 … 3.0)
     # 📷 the channel's screenshots read on this server (RapidOCR): off = no download, no read. Images kept 2 days at most.
     vision: bool = False
     vision_mode: str = "report"            # report = a strike mismatch is shown and pushed | check = auto also holds / cancels
@@ -670,6 +675,12 @@ def check_tips(sec: "TipsConfig") -> None:
     if not (int(sec.kite_default_stop) == 0 or 10 <= int(sec.kite_default_stop) <= 60):
         raise ValueError("kite_default_stop must be 0 (off) or 10 … 60 (%)")
     sec.kite_default_stop = int(sec.kite_default_stop)
+    if not (1 <= int(getattr(sec, "kite_match_size_min", 2)) <= 10):
+        raise ValueError("kite_match_size_min must be 1 … 10 (minutes)")
+    sec.kite_match_size_min = int(getattr(sec, "kite_match_size_min", 2))
+    if not (0.2 <= float(getattr(sec, "kite_match_size_band", 1.0)) <= 3.0):
+        raise ValueError("kite_match_size_band must be 0.2 … 3.0 (%)")
+    sec.kite_match_size_band = float(getattr(sec, "kite_match_size_band", 1.0))
     from backend.tips import sizing                  # 📏 lots × lot size × the usual stop distance vs the risk / loss caps
     bad = sizing.check_settings(sec)
     if bad:

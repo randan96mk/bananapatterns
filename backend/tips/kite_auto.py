@@ -319,7 +319,7 @@ def on_followup(config, client, hid: int, act: dict, text: str, now: Optional[da
                 _on_size(config, cl, h, {"lots": act["size_lots"]}, now)
                 h = bk.load(hid) or h
             return _on_add(config, cl, h, act, quote, now, notify)
-        sized = _on_size(config, cl, h, act, now) if a in ("size", "active") and act.get("lots") else None
+        sized = _on_size(config, cl, h, act, now) if a in ("size", "active") and act.get("lots") and not act.get("matched") else None
         if a == "size":
             return sized
         if k["state"] in ko.ARMED:
@@ -544,9 +544,11 @@ def on_new(config, client, hid: int, now: Optional[datetime] = None, notify: boo
         return auto_arm(config, client, h, now or _now(), notify, fold)
 
 
-def on_edited(config, client, hid: int, before: dict, now: Optional[datetime] = None, notify: bool = True) -> Optional[str]:
-    """The channel edited a hint's post: an armed Kite entry is checked against the new text (strike / option type /
-    level changed -> the resting order cancelled and logged; auto re-arms it)."""
+def on_edited(config, client, hid: int, before: dict, now: Optional[datetime] = None, notify: bool = True,
+              why: str = "the post was edited") -> Optional[str]:
+    """The channel edited a hint's post (or corrected its level with a bare level line, `why` "the channel's
+    correction"): an armed Kite entry is checked against the new text (strike / option type / level changed -> the
+    resting order cancelled and logged; auto re-arms it by its own rules)."""
     now = now or _now()
     h = bk.load(hid)
     if not h:
@@ -564,7 +566,7 @@ def on_edited(config, client, hid: int, before: dict, now: Optional[datetime] = 
         return "unchanged"
     cl = ko.sim() if k.get("dry") else client
     with ko._LOCK:
-        ko.disarm(config, cl, h, now, f"the post was edited ({' / '.join(changed)} changed)", notify)
+        ko.disarm(config, cl, h, now, f"{why} ({' / '.join(changed)} changed)", notify)
         if ko.mode(config) == "auto":
             h = bk.load(hid)
             k = ko.kstate(h)

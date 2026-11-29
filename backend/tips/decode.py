@@ -283,6 +283,35 @@ def _entry(text: str, after: int, strike: Optional[float]) -> dict:
     return {"mode": "market", "lo": None, "hi": None, "when_comes": False}
 
 
+_RANGE = NUM + r"(?:\s*(?:-|–|to|/)\s*" + NUM + r")?"
+LEVEL_ONLY_RE = re.compile(r"\s*(?:(above|abv|below|near|around|at)\s*(?:rs\.?\s*)?" + _RANGE + r"|" + _RANGE +
+                           r"\s*(above|abv|below|near))\s*(?:\+|\bonly\b|\bnow\b)*[\s.!+*]*", re.I)
+
+
+def level_of(text: str) -> Optional[dict]:
+    """A post that is ONLY an entry phrase ("ABOVE 272", "abv 272", "272 above", "near 520/30", "below 410"): {word,
+    mode above|below|at|zone, lo, hi}, else None (the channel's correction of a level it just posted, 27 Nov)."""
+    m = LEVEL_ONLY_RE.fullmatch((text or "").strip())
+    if not m:
+        return None
+    word = (m.group(1) or m.group(6) or "").lower()
+    lo = _num(m.group(2) or m.group(4))
+    hi = _num(m.group(3) or m.group(5)) if (m.group(3) or m.group(5)) else None
+    if lo is None or lo <= 0:
+        return None
+    if hi is not None:
+        hi = _expand(lo, hi)
+        a, b = min(lo, hi), max(lo, hi)
+        lo, hi = (a, b) if (b != a and b <= a * 1.6) else (lo, None)
+    if word in ("above", "abv"):
+        return {"word": word, "mode": "above", "lo": lo, "hi": lo}
+    if word == "below":
+        return {"word": word, "mode": "below", "lo": lo, "hi": lo}
+    if hi is not None:
+        return {"word": word, "mode": "zone", "lo": lo, "hi": hi}
+    return {"word": word, "mode": "at", "lo": lo, "hi": lo}
+
+
 def _size(text: str) -> Optional[dict]:
     m = re.search(r"(?<![\d.])(\d{1,3})\s*lots?\b", text, re.I)
     if m and int(m.group(1)) > 0:

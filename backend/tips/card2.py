@@ -188,6 +188,8 @@ def state_of(h: dict, kv: Optional[dict] = None, config=None) -> dict:
         word, why = _paused_why(h)
         return _st("wait", word, why, "waiting")
     plan = h.get("plan") or {}
+    if plan.get("suspect"):                              # 🔎 a level that cannot be right: the channel's correction is awaited
+        return _st("wait", "WAITING FOR A CORRECTION", plan["suspect"], "waiting")
     if not plan.get("ok"):
         why = plan.get("why") or "no plan"
         return _st("wait", f"WAITING · {why.upper()}", why, "waiting")

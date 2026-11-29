@@ -122,6 +122,59 @@ def provisional_stop(h: dict, cfg) -> Optional[dict]:
     return {"kind": "premium", "value": v, "src": "provisional", "pct": pct, "level": lvl}
 
 
+SUSPECT_WHY = "level looks truncated · waiting for a correction"
+
+
+def _ref_val(v) -> Optional[float]:
+    if isinstance(v, dict):
+        if (v.get("kind") or "premium") != "premium" or v.get("src") == "provisional":
+            return None                                  # a provisional stop is built from the level itself
+        v = v.get("value")
+    try:
+        f = float(v)
+    except (TypeError, ValueError):
+        return None
+    return f if f > 0 else None
+
+
+def level_suspect(entry: Optional[dict], ltp: Optional[float] = None, ref=None, cfg=None) -> Optional[str]:
+    """🔎 A premium entry level that cannot be right (27 Nov: "ABOVE 27" with the premium at 276, a typo for 272): under
+    a quarter of the live premium `ltp`, or more than four times it. With no LTP the channel's own figures are the
+    reference (`ref`: a hint-like dict with stop / targets, or {"stop": 250, "targets": [285]}): a level under a quarter
+    of its SL or its first target. The reason ("level 27 looks truncated (premium 276)"), else None. `cfg`
+    (TipsConfig): kite_level_check off → never suspect. Index levels and market entries are never suspect."""
+    if cfg is not None and not bool(getattr(cfg, "kite_level_check", True)):
+        return None
+    e = entry or {}
+    if (e.get("mode") or "market") == "market" or is_spot(e) or e.get("lo") is None:
+        return None
+    lo = float(e["lo"])
+    hi = float(e.get("hi") or lo)
+    if lo <= 0:
+        return None
+    if ltp:
+        p = float(ltp)
+        if hi < p / 4:
+            return f"level {fmt(lo)} looks truncated (premium {fmt(p)})"
+        if lo > p * 4:
+            return f"level {fmt(lo)} looks too high (premium {fmt(p)})"
+        return None
+    r = ref if isinstance(ref, dict) else {}
+    st = _ref_val(r.get("stop"))
+    if st and hi < st / 4:
+        return f"level {fmt(lo)} looks truncated (SL {fmt(st)})"
+    tg = [x for x in (r.get("targets") or []) if x is not None]
+    t1 = _ref_val(tg[0]) if tg else None
+    if t1 and hi < t1 / 4:
+        return f"level {fmt(lo)} looks truncated (target {fmt(t1)})"
+    return None
+
+
+def suspect_line(why: str) -> str:
+    """"⚠ level 27 looks truncated · waiting for the channel's correction"."""
+    return "⚠ " + re.sub(r"\s*\([^)]*\)\s*$", "", why or "") + " · waiting for the channel's correction"
+
+
 def stop_text(s: dict) -> str:
     k = (s or {}).get("kind")
     if k == "premium" and (s or {}).get("src") == "provisional":
@@ -147,7 +200,8 @@ def build(h: dict, cfg, posted: datetime) -> dict:
     side = h.get("side")
     e = h.get("entry") or {"mode": "market"}
     st = h.get("stop") or {"kind": "none", "value": None}
-    if st.get("kind") in (None, "none") or st.get("value") is None:
+    sus = e.get("suspect")                           # 🔎 a level that cannot be right: no provisional stop, waits
+    if (st.get("kind") in (None, "none") or st.get("value") is None) and not sus:
         pv = provisional_stop(h, cfg)                # 🛑 no SL in the post: the provisional stop (tips.kite_default_stop)
         if pv:
             h["stop"] = st = pv
@@ -164,6 +218,8 @@ def build(h: dict, cfg, posted: datetime) -> dict:
         ok, why = False, "stop missing"
     if not side:
         ok, why = False, "side missing"
+    if sus:
+        ok, why = False, SUSPECT_WHY
     partial = bool(cfg.partial_at_t1) and len(tg) > 1 and not hold
     lines = []
     if queued:
@@ -192,9 +248,11 @@ def build(h: dict, cfg, posted: datetime) -> dict:
     if wait:
         lines.append("skipped if the zone never comes" if e.get("mode") in ("at", "zone") else
                      f"skipped at {ampm(ts)} if it never comes" if ts else "skipped if it never comes")
+    if sus:
+        lines.append(suspect_line(sus))
     if not ok:
         lines.append(f"no plan: {why}")
-    return {"ok": ok, "why": why, "side": side, "entry": e, "wait": wait, "stop": st, "targets": tg,
+    return {"ok": ok, "why": why, "suspect": sus or None, "side": side, "entry": e, "wait": wait, "stop": st, "targets": tg,
             "open_ended": bool(h.get("open_ended")), "partial_at_t1": partial, "trail_to_cost": bool(cfg.trail_to_cost_after_t1),
             "time_stop": ts, "hold_to_expiry": hold, "day": day.isoformat(), "queued": queued, "expiry": h.get("expiry"),
             "expiry_kind": "monthly" if h.get("expiry_src") == "series" else None, "adds": h.get("adds") or [],
@@ -236,7 +294,9 @@ def entry_hit(plan: dict, run: dict, ltp: float, spot: Optional[float] = None) -
     """Does this quote fill the entry? (market / not "when comes": the first quote; zone / at when comes: inside or
     through the zone in the trade's favour; above / below: the trigger; an index level: the index quote `spot`.)
     Activation words never gate an entry that has a level: only an at / zone / market entry with wait words waits for
-    the channel's "active" (run.allowed)."""
+    the channel's "active" (run.allowed). A suspect level (level_suspect) never fills: it waits for the correction."""
+    if (plan.get("entry") or {}).get("suspect"):
+        return False
     if run.get("allowed"):
         return True
     e = plan.get("entry") or {}

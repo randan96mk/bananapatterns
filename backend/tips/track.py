@@ -339,6 +339,8 @@ def poll(config, client, now: Optional[datetime] = None) -> dict:
                     if h["id"] in tick_ids:
                         bid, ask = fx.depth(q[qk])
                         fx.write_tick(conn, h["id"], t, ltp, spot, bid, ask, bool((h.get("kite") or {}).get("dry")))
+            if ltp is not None and _suspect_now(config, h, ltp, now):
+                plan = h["plan"]                # 🔎 the first premium seen says the level cannot be right: it waits
             run = h.get("run") or pl.new_run(plan)
             run["seen"] = True
             h["run"] = run
@@ -350,7 +352,7 @@ def poll(config, client, now: Optional[datetime] = None) -> dict:
                 if e["kind"] == "fill":
                     bk.event(h, now, f"entry reached · {pl.fmt(e['px'])} on the quote", "code")
                     if not h.get("taken") and h.get("status") not in ("skipped",):
-                        lines.append((f"tips|reach|{h['id']}", _line(h, f"entry reached · now {pl.fmt(e['px'])} · <b>take {h['id']}</b>", now)))
+                        lines.append((f"tips|reach|{h['id']}|{pl.fmt((plan.get('entry') or {}).get('lo'))}", _line(h, f"entry reached · now {pl.fmt(e['px'])} · <b>take {h['id']}</b>", now)))
                 elif e["kind"] == "no_fill":
                     bk.event(h, now, "no fill · the entry never came", "code")
                 elif e["kind"] in ("stop", "trail", "time", "expired") or e["kind"].startswith("t"):
@@ -395,6 +397,34 @@ def poll(config, client, now: Optional[datetime] = None) -> dict:
         from backend.database.models import set_setting
         set_setting(conn, "tips.quotes_at", t if quoted else (get_setting(conn, "tips.quotes_at") or ""))
     return {"hints": len(hs), "quoted": quoted, "events": n_ev, "lines": [ln for _, ln in lines]}
+
+
+def _suspect_now(config, h: dict, ltp: float, now: datetime) -> bool:
+    """🔎 tips.kite_level_check on the FIRST premium the poll sees for a waiting hint nothing has taken or armed: a level
+    under ¼ or over 4× it is marked suspect (plan.level_suspect), a provisional stop built from it dropped, the plan
+    rebuilt (no plan: waiting for a correction) and the record run restarted. True when it marked it."""
+    e = h.get("entry") or {}
+    if "checked_ltp" in e or e.get("suspect") or e.get("corrected_from") is not None or (e.get("mode") or "market") == "market":
+        return False
+    e["checked_ltp"] = float(ltp)
+    h["entry"] = e
+    run = h.get("run") or {}
+    k = h.get("kite") if isinstance(h.get("kite"), dict) else {}
+    if h.get("taken") or run.get("state") not in (None, "waiting") or (k.get("state") or "none") != "none":
+        return False
+    why = pl.level_suspect(e, ltp, None, config.tips)
+    if not why:
+        return False
+    e["suspect"] = why
+    if pl.stop_src(h.get("stop")) == "provisional":
+        h["stop"] = {"kind": "none", "value": None}
+    h["plan"] = pl.build(h, config.tips, datetime.fromisoformat(h["posted_at"]))
+    nr = pl.new_run(h["plan"])
+    for key in ("allowed", "paused"):
+        nr[key] = bool(run.get(key))
+    h["run"] = nr
+    bk.event(h, now, f"⚠ {why} · waiting for the channel's correction · nothing arms", "code")
+    return True
 
 
 def _line(h: dict, text: str, now: datetime) -> str:

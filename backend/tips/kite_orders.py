@@ -1256,6 +1256,110 @@ def _add_filled(config, client, h: dict, fpx: float, fq: int, now: datetime) -> 
     return f"add filled {pl.fmt(fpx)} ×{fq} · avg {pl.fmt(avg)}{tail}"
 
 
+MATCH_NO = "size not matched: "
+
+
+def match_size(config, client, h: dict, lots_missing: int, posted: datetime, by: str = "channel",
+               channel_lots: Optional[int] = None) -> str:
+    """📏 tips.kite_match_size (opt-in, off by default): the channel's size posted right after our fill ("2 lots" when 1
+    lot filled) → the missing lots bought ONCE at MARKET, only within kite_match_size_min of the fill and while the LTP
+    is within kite_match_size_band % of the fill price, inside kite_max_lots (after the multiplier), kite_risk_per_trade
+    at the stop for the combined position and the day's guards (login, market, mode, kill switch, loss cap). The order
+    is the hint's "add" leg (tag, row, the sync's fill path): on its fill the entry becomes the average, the quantity
+    the total and the resting SL's quantity goes up to it (_add_filled). A dry run goes to the simulator. Returns the
+    line ("size matched: +1 lot at 274.5 (channel 2 lots)") or the refusal ("size not matched: …"). Never raises; never
+    a model call."""
+    hid = h.get("id")
+    if not hid:
+        return MATCH_NO + "no hint"
+    with _LOCK:
+        h = bk.load(hid) or h
+        k = kstate(h)
+        c = config.tips
+        ch = f" (channel {int(channel_lots)} lot{'s' if int(channel_lots) != 1 else ''})" if channel_lots else ""
+
+        def no(why: str) -> str:
+            text = MATCH_NO + why
+            _log(k, posted, f"Kite: {text}{ch}")
+            save_kite(h)
+            bk.event(h, posted, f"{text}{ch}", "code")
+            bk.save(h)
+            return text
+        if not bool(getattr(c, "kite_match_size", False)):
+            return no("kite_match_size is off")
+        if k["state"] != "entered" or int(k.get("qty_open") or 0) <= 0:
+            return no("the position is not open")
+        n = int(lots_missing or 0)
+        if n < 1:
+            return no("nothing missing")
+        if mode(config) == "off":
+            return no("Kite orders are off")
+        if killed():
+            return no("kill switch ON")
+        cl = sim() if k.get("dry") else client
+        if not k.get("dry") and mode(config) == "dry":
+            return no("a real position while the mode is Dry run")
+        t0 = None
+        try:
+            t0 = datetime.fromisoformat(k["entry_at"]) if k.get("entry_at") else None
+            if t0 is not None and t0.tzinfo is None:
+                t0 = t0.replace(tzinfo=IST)
+        except ValueError:
+            t0 = None
+        lim_min = int(getattr(c, "kite_match_size_min", 2) or 2)
+        if t0 is None:
+            return no("the fill time is unknown")
+        mins = (posted - t0).total_seconds() / 60.0
+        if mins > lim_min:
+            return no(f"{int(mins) if mins == int(mins) else round(mins, 1):g} min after the fill (limit {lim_min})")
+        if isinstance(k.get("add"), dict):
+            return no(f"one add per call (already {k['add'].get('state') or 'armed'})")
+        if int(k.get("qty_open") or 0) < int(k.get("qty") or 0) or float(k.get("realised") or 0.0):
+            return no("a part is already booked")
+        fill = k.get("entry_px")
+        if not fill:
+            return no("no fill price")
+        ltp = fresh_ltp(h, cl, posted)
+        if ltp is None:
+            return no("no price")
+        dev = abs(float(ltp) - float(fill)) / float(fill) * 100.0
+        band = float(getattr(c, "kite_match_size_band", 1.0) or 1.0)
+        if dev > band + 1e-9:
+            return no(f"price {dev:.1f} % from the fill (band {pl.fmt(band)} %)")
+        lot = int(h.get("lot_size") or 0) or 1
+        q0 = int(k.get("qty_open") or 0)
+        cur = q0 // lot
+        cap = sizing.max_lots(config)
+        if cur + n > cap:
+            return no(f"over kite_max_lots ({cur} + {n} > {cap})")
+        stop = k.get("stop_px") if k.get("stop_px") is not None else premium_stop(h)
+        if stop is None:
+            return no("spot stop: no risk figure")
+        tot = q0 + n * lot
+        avg = (float(fill) * q0 + float(ltp) * n * lot) / tot
+        risk = round((avg - float(stop)) * tot * _sign(h), 2)
+        rl = sizing.risk_limit(config)
+        if risk > rl + 1e-6:
+            return no(f"(avg {pl.fmt(round(avg, 2))} − stop {pl.fmt(stop)}) × {tot} = {rupees(risk)} at the stop, above kite_risk_per_trade {rupees(rl)}")
+        bad = next((g for g in base_guards(config, cl, posted, h.get("exchange"))
+                    if g["key"] in ("login", "market", "mode", "kill", "loss") and not g["ok"]), None)
+        if bad:
+            return no(bad["text"])
+        try:
+            r = _place(config, cl, h, "add", entry_side(h), n * lot, "MARKET", posted, "dry" if is_dry(cl) else by)
+        except TipsError as exc:
+            return no(str(exc)[:120])
+        k["add"] = {"state": "armed", "kind": "match", "lots": n, "qty": n * lot, "level": float(ltp), "at": posted.isoformat(timespec="seconds"),
+                    "by": by, "row": r["id"], "avg_if": round(avg, 2), "total_lots": tot // lot}
+        text = f"size matched: +{n} lot{'s' if n != 1 else ''} at {pl.fmt(ltp)}{ch}"
+        _log(k, posted, f"Kite: {text} · MARKET {entry_side(h)} ×{n * lot} · on its fill the average becomes {pl.fmt(round(avg, 2))} and the stop covers {tot}")
+        save_kite(h)
+        bk.event(h, posted, f"{text} · MARKET ×{n * lot}", "code")
+        bk.save(h)
+        after_event(config, h, posted, False)
+        return text
+
+
 def set_kill(config, client, on: bool, now: Optional[datetime] = None) -> dict:
     """The kill switch: on = no new order, every working order of ours cancelled, every open quantity exited at market.
     Off = new orders allowed again (nothing is placed by turning it off)."""
