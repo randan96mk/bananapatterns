@@ -51,7 +51,7 @@ up() {   # $1: extra flag for compose (update passes --build)
         echo "every alert twice."
         exit 1
     fi
-    docker compose up -d $1
+    GIT_SHA="$(git rev-parse HEAD 2>/dev/null || true)" docker compose up -d $1   # 🚀 the commit, into the image
     wait_healthy
 }
 

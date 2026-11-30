@@ -278,6 +278,11 @@ class Scheduler:
             suggest.expire_open(now)
         except Exception:
             logger.exception("AI suggestion expiry failed")
+        try:                                               # 🚀 auto-deploy: one Telegram line per new event in the state file
+            from backend import deploy
+            deploy.notify_new_events(self.state.config, self.notifier())
+        except Exception:
+            logger.exception("Deploy notification failed")
         try:                                               # 🤖 quiet hours over: the held AI messages go out
             self.flush_quiet(now)
         except Exception:

@@ -4,7 +4,7 @@ import { useLive } from '../services/live';
 import { THEMES, getMode, applyMode } from '../theme';
 import { ampm, clock, stamp } from '../timefmt';
 import { inr } from '../fmt';
-import { Head, Chip, Panel, KV, Seg } from './ui2';
+import { Head, Chip, Panel, KV, Seg, Switch } from './ui2';
 
 // ⚙️ System › Connections: Kite (login and market data only), real orders, Telegram, the evening job, the live
 // feed, and the theme — one panel each with a status dot, a one-line state and a few facts. Details live on the
@@ -16,6 +16,43 @@ const Conn = ({ title, ok, warn, state, pairs, children }) => (
     <KV pairs={pairs} />
     <div style={{ padding: '8px 14px', display: 'flex', gap: 6, flexWrap: 'wrap' }}>{children}</div>
   </Panel>);
+
+// 🚀 Auto-deploy: the server's timer pulls main every 2 min (deploy/auto_update.sh). Every line and number comes from
+// GET /api/deploy; the switches and the hold window save through PUT /api/deploy/settings.
+function DeployCard() {
+  const [d, setD] = useState(null);
+  const [msg, setMsg] = useState('');
+  const [hold, setHold] = useState(null);                       // the two time inputs while being edited
+  const load = () => api.getDeploy().then((x) => { setD(x); setMsg(''); }).catch((e) => setMsg(e.message));
+  useEffect(() => { load(); const t = setInterval(load, 60000); return () => clearInterval(t); }, []);
+  const save = (body) => api.putDeploySettings(body).then((x) => { setD(x); setHold(null); setMsg('saved'); }).catch((e) => setMsg(e.message));
+  const s = d?.settings || {};
+  const h = hold || { hold_from: s.hold_from || '', hold_to: s.hold_to || '' };
+  const changed = hold && (hold.hold_from !== s.hold_from || hold.hold_to !== s.hold_to);
+  const ev = d?.events || [];
+  return <Panel className="dp-card" title={<><Dot ok={d ? d.tone === 'ok' : null} warn={d?.tone === 'warn'} />🚀 Auto-deploy</>}
+    right={<span className={d?.tone === 'bad' ? 'down' : ''}>{d ? d.label : '…'}</span>}>
+    <div className="dp-lines">
+      {(d?.lines || ['…']).map((l, i) => <div key={i}>{l}</div>)}
+      {d?.timer_note && <div className="dp-warn">{d.timer_note}</div>}
+    </div>
+    <div className="dp-ctl">
+      <Switch on={!!s.auto} label="auto-deploy" disabled={!d} onChange={(v) => save({ auto: v })} />
+      <Switch on={!!s.telegram} label="Telegram lines" disabled={!d} onChange={(v) => save({ telegram: v })} />
+      <span className="dp-hold">hold
+        <input type="time" aria-label="hold from" value={h.hold_from} disabled={!d} onChange={(e) => setHold({ ...h, hold_from: e.target.value })} />
+        <span>to</span>
+        <input type="time" aria-label="hold to" value={h.hold_to} disabled={!d} onChange={(e) => setHold({ ...h, hold_to: e.target.value })} />
+        {changed && <button className="btn small" onClick={() => save(h)}>Save</button>}
+      </span>
+    </div>
+    <div className="rnote">{d ? `${d.hold} · "${s.force_marker}" in the commit message deploys at once · .env / compose changes: ./docker.sh update by hand` : ''}{msg ? ` · ${msg}` : ''}</div>
+    <details className="fold dp-ev"><summary>events · {ev.length}</summary>
+      {ev.length ? ev.map((e) => <div key={e.seq} className="dp-row"><span>{e.at}</span><b>{e.state.replace('_', ' ')}</b><span className="dp-sha">{e.sha}</span><span className="dp-t">{e.text}</span></div>)
+        : <div className="dp-row"><span>no events yet</span></div>}
+    </details>
+  </Panel>;
+}
 
 export default function SystemHome({ onGo, onKite }) {
   const kite = useLive('kite');
@@ -52,6 +89,7 @@ export default function SystemHome({ onGo, onKite }) {
         pairs={[['Last run', eod?.last?.at ? stamp(eod.last.at) : 'never'], ['Next', eod?.at ? stamp(eod.at) : '—'],
           ['Does', 'candles · scans · orders']]}>
         <button className="btn ghost" onClick={() => onGo('data')}>Data</button></Conn>
+      <DeployCard />
       <Conn title="Appearance" ok state={THEMES[mode]?.[0]}
         pairs={[['Theme', THEMES[mode]?.[0]], ['Auto', 'follows the device'], ['Times', '12-hour IST']]}>
         <Seg opts={Object.entries(THEMES).map(([id, [label]]) => [id, label])} v={mode} set={(id) => { setMode(id); applyMode(id); }} /></Conn>
