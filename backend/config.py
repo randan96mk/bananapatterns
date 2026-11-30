@@ -569,6 +569,9 @@ class TipsConfig:
     kite_match_size: bool = False          # 📏 opt-in: the channel's size posted right after the fill ("2 lots") bought at MARKET
     kite_match_size_min: int = 2           # ... only within this many minutes of the fill (1 … 10)
     kite_match_size_band: float = 1.0      # ... and only while the price is within this % of the fill price (0.2 … 3.0)
+    kite_exit_on_not_active: bool = False  # ⏏ opt-in: "not active" / "avoid" right after a fill the channel's "active" sent at
+                                           # MARKET → exit at market (never a level fill)
+    kite_exit_on_not_active_min: int = 10  # ... only within this many minutes of that fill (1 … 30)
     # 📷 the channel's screenshots read on this server (RapidOCR): off = no download, no read. Images kept 2 days at most.
     vision: bool = False
     vision_mode: str = "report"            # report = a strike mismatch is shown and pushed | check = auto also holds / cancels
@@ -681,6 +684,9 @@ def check_tips(sec: "TipsConfig") -> None:
     if not (0.2 <= float(getattr(sec, "kite_match_size_band", 1.0)) <= 3.0):
         raise ValueError("kite_match_size_band must be 0.2 … 3.0 (%)")
     sec.kite_match_size_band = float(getattr(sec, "kite_match_size_band", 1.0))
+    if not (1 <= int(getattr(sec, "kite_exit_on_not_active_min", 10)) <= 30):
+        raise ValueError("kite_exit_on_not_active_min must be 1 … 30 (minutes)")
+    sec.kite_exit_on_not_active_min = int(getattr(sec, "kite_exit_on_not_active_min", 10))
     from backend.tips import sizing                  # 📏 lots × lot size × the usual stop distance vs the risk / loss caps
     bad = sizing.check_settings(sec)
     if bad:

@@ -183,7 +183,7 @@ def exit_side(h: dict) -> str:
 def new_kite() -> dict:
     return {"state": "none", "lots": 0, "qty": 0, "qty_open": 0, "entry_px": None, "stop_px": None, "auto_rest": False,
             "realised": 0.0, "reason": None, "legs": {}, "log": [], "by": None, "day": None, "arm": None, "entry_at": None,
-            "stop_moves": [], "check": None, "ai": None, "auto": None, "watch": None, "no_stop": False}
+            "stop_moves": [], "check": None, "ai": None, "auto": None, "watch": None, "no_stop": False, "entry_by_activation": False}
 
 
 def kstate(h: dict) -> dict:
@@ -596,7 +596,8 @@ def entry_plan(h: dict, ltp: Optional[float] = None, force_market: bool = False)
     allowed = bool((h.get("run") or {}).get("allowed"))
     mk = {"kind": "market", "order_type": "MARKET", "price": None, "trigger": None, "level": None, "level_kind": None,
           "text": "MARKET", "what": f"{side} at market now"}
-    if force_market or m == "market" or (allowed and not pl.is_spot(e)) or e.get("lo") is None:
+    if force_market or m == "market" or (allowed and not pl.is_spot(e) and m not in ("above", "below")) or e.get("lo") is None:
+        # the channel's "active" sends an at / zone entry at market; an above / below level still rests at its trigger
         if allowed and m != "market":
             mk["what"] = f"{side} at market now (the channel said active)"
         return mk
@@ -667,7 +668,7 @@ def place_entry(config, client, hid: int, lots: Optional[int] = None, by: str = 
         for leg in ("entry", "stop", "t1", "t2", "t3", "exit"):
             k["legs"].pop(leg, None)
         k.update(lots=n, qty=qty, qty_open=0, entry_px=None, stop_px=premium_stop(h), auto_rest=bool(auto_rest), reason=None,
-                 by=by, day=now.date().isoformat(), arm=None, entry_at=None, stop_moves=[], check=None)
+                 by=by, day=now.date().isoformat(), arm=None, entry_at=None, stop_moves=[], check=None, entry_by_activation=False)
         try:                                            # 📏 the size cell as it was when armed (the mode may change later)
             k["sizing"] = sizing.cell(config, h, bk.last_ltp(h), lots=n)
         except Exception:
@@ -719,9 +720,11 @@ def send_now(config, client, hid: int, now: Optional[datetime] = None, by: str =
         return _fire(config, client, h, now, by, "your Send now" if by == "click" else by, notify, force_market=k["state"] == "armed_watch")
 
 
-def _fire(config, client, h: dict, now: datetime, by: str, why: str, notify: bool = True, force_market: bool = False) -> dict:
+def _fire(config, client, h: dict, now: datetime, by: str, why: str, notify: bool = True, force_market: bool = False,
+          activation: bool = False) -> dict:
     """An armed entry goes to Kite now (the channel activated / the index crossed / Send now). The entry guards are
-    checked again (the caps count it now); a failing guard disarms it with the reason."""
+    checked again (the caps count it now); a failing guard disarms it with the reason. `activation`: sent because of
+    the channel's "active" (activate): a MARKET order then marks k["entry_by_activation"] (kite_exit_on_not_active)."""
     k = kstate(h)
     hid = h["id"]
     lots = int(k.get("lots") or default_lots(config, h))
@@ -742,6 +745,7 @@ def _fire(config, client, h: dict, now: datetime, by: str, why: str, notify: boo
         k.update(state="none", reason="entry refused", arm=None)
         save_kite(h)
         raise
+    k["entry_by_activation"] = bool(activation and ep.get("order_type") == "MARKET")
     text = f"Kite: entry sent {entry_side(h)} {k['qty']} {ep['text']} · {why}"
     _log(k, now, text)
     save_kite(h)
@@ -784,21 +788,37 @@ def disarm(config, client, h: dict, now: datetime, why: str, notify: bool = True
 
 
 def activate(config, client, h: dict, now: datetime, notify: bool = True) -> Optional[str]:
-    """The channel said active / activated: an armed_wait entry is sent; a resting level order (or an index watch) not
-    filled yet is cancelled and sent at MARKET (the channel considers it live). After the fill: nothing extra."""
+    """The channel said active / activated: an armed_wait entry is sent; an index watch is sent at MARKET; a resting
+    level order not filled yet is cancelled and sent at MARKET (the channel considers it live) — except an above /
+    below level the LTP has not crossed yet (30 Nov: "active" at 550 under "above 578"): it keeps resting at its
+    trigger, nothing cancelled, nothing at market. After the fill: nothing extra."""
     k = kstate(h)
     by = "auto" if k.get("by") == "auto" else "app"
     if k["state"] == "armed_wait":
-        _fire(config, client, h, now, by, "the channel activated", notify)
+        _fire(config, client, h, now, by, "the channel activated", notify, activation=True)
         return "sent on the channel's activation"
     if k["state"] == "armed_watch":
-        _fire(config, client, h, now, by, "the channel activated before the index level", notify, force_market=True)
+        _fire(config, client, h, now, by, "the channel activated before the index level", notify, force_market=True, activation=True)
         return "the channel activated before the level · sent at market"
     if k["state"] == "armed" and (k.get("arm") or {}).get("kind") in ("slm", "limit"):
         cl = sim() if k.get("dry") else client
+        e = entry_of(h)
+        m = e.get("mode")
+        lo = e.get("lo") if e.get("lo") is not None else (k.get("arm") or {}).get("level")
+        if m in ("above", "below") and not pl.is_spot(e) and lo is not None:
+            ltp = fresh_ltp(h, cl, now)
+            crossed = ltp is not None and (ltp >= float(lo) if m == "above" else ltp <= float(lo))
+            if not crossed:
+                line = f"channel active · level {pl.fmt(lo)} not crossed ({'now ' + pl.fmt(ltp) if ltp is not None else 'no price'}) · waiting at the trigger"
+                _log(k, now, f"Kite: {line}")
+                save_kite(h)
+                bk.event(h, now, line, "code")
+                bk.save(h)
+                return line
         _cancel_leg(cl, h, "entry", now)
         k["state"] = "armed_watch"                       # momentarily: _fire sends at market
-        _fire(config, cl, h, now, by, "the channel activated before the level filled · resting order cancelled", notify, force_market=True)
+        _fire(config, cl, h, now, by, "the channel activated before the level filled · resting order cancelled", notify, force_market=True,
+              activation=True)
         return "the channel activated before the level filled · resting order cancelled · sent at market"
     return None
 
@@ -1346,7 +1366,7 @@ def match_size(config, client, h: dict, lots_missing: int, posted: datetime, by:
         if bad:
             return no(bad["text"])
         try:
-            r = _place(config, cl, h, "add", entry_side(h), n * lot, "MARKET", posted, "dry" if is_dry(cl) else by)
+            r = _place(config, cl, h, "add", entry_side(h), n * lot, "MARKET", posted, "dry" if is_dry(cl) else "auto")   # the order row's by: the CHECK allows click / app / auto / dry / test
         except TipsError as exc:
             return no(str(exc)[:120])
         k["add"] = {"state": "armed", "kind": "match", "lots": n, "qty": n * lot, "level": float(ltp), "at": posted.isoformat(timespec="seconds"),
@@ -1357,6 +1377,80 @@ def match_size(config, client, h: dict, lots_missing: int, posted: datetime, by:
         bk.event(h, posted, f"{text} · MARKET ×{n * lot}", "code")
         bk.save(h)
         after_event(config, h, posted, False)
+        return text
+
+
+NOT_ACTIVE_NO = "not exited: "
+
+
+def exit_on_not_active(config, client, h: dict, posted: datetime, notify: bool = True) -> Optional[str]:
+    """⏏ tips.kite_exit_on_not_active (opt-in, off by default): the channel's "not active" / "avoid" / "cancel" / "don't
+    take" within kite_exit_on_not_active_min of a Kite fill that came from the channel's activation (activate sent it at
+    MARKET: k["entry_by_activation"]) → exit_now (stop leg cancelled, MARKET exit, the ledger on its fill). Off: None and
+    nothing logged (today's text). On: the line ("exited at market on 'not active' (activation fill 4 min ago) · −₹120")
+    or the refusal ("not exited: 12 min after the fill (limit 10)"), logged on the card. Never raises; never a model call."""
+    hid = h.get("id")
+    c = config.tips
+    if not hid or not bool(getattr(c, "kite_exit_on_not_active", False)):
+        return None
+    with _LOCK:
+        h = bk.load(hid) or h
+        k = kstate(h)
+
+        def no(why: str) -> str:
+            text = NOT_ACTIVE_NO + why
+            _log(k, posted, f"Kite: {text}")
+            save_kite(h)
+            bk.event(h, posted, text, "code")
+            bk.save(h)
+            return text
+        if k["state"] != "entered" or int(k.get("qty_open") or 0) <= 0:
+            return no("the position is not open")
+        if not k.get("entry_by_activation"):
+            return no("the fill came from the level, not an activation")
+        try:
+            t0 = datetime.fromisoformat(k["entry_at"]) if k.get("entry_at") else None
+            if t0 is not None and t0.tzinfo is None:
+                t0 = t0.replace(tzinfo=IST)
+        except ValueError:
+            t0 = None
+        if t0 is None:
+            return no("the fill time is unknown")
+        lim = int(getattr(c, "kite_exit_on_not_active_min", 10) or 10)
+        mins = (posted - t0).total_seconds() / 60.0
+        mtxt = f"{int(mins) if mins == int(mins) else round(mins, 1):g}"
+        if mins > lim:
+            return no(f"{mtxt} min after the fill (limit {lim})")
+        if mode(config) == "off":
+            return no("Kite orders are off")
+        if killed():
+            return no("kill switch ON")
+        if not k.get("dry") and mode(config) == "dry":
+            return no("a real position while the mode is Dry run")
+        cl = sim() if k.get("dry") else client
+        why = f"the channel said not active {mtxt} min after an activation fill"
+        ltp = fresh_ltp(h, cl, posted)
+        k["exit_why"] = "the channel's not active (activation fill)"
+        save_kite(h)
+        try:                                             # the order row's "by": the channel's word, acted on by the app
+            exit_now(config, cl, hid, now=posted, by="dry" if is_dry(cl) else "auto", notify=False, why=why)
+        except Exception as exc:
+            h = bk.load(hid) or h
+            k = kstate(h)
+            k.pop("exit_why", None)
+            return no(str(exc)[:120])
+        h = bk.load(hid) or h
+        k = kstate(h)
+        est = ""
+        if ltp is not None and k.get("entry_px") is not None:
+            est = f" · {rupees(round((float(ltp) - float(k['entry_px'])) * int(k.get('qty_open') or 0) * _sign(h), 2), sign=True)}"
+        text = f"exited at market on 'not active' (activation fill {mtxt} min ago){est}"
+        _log(k, posted, f"Kite: {text}")
+        save_kite(h)
+        bk.event(h, posted, text, "code")
+        bk.save(h)
+        if notify:
+            _push(config, f"tips|kite|{hid}|not_active|{posted.isoformat(timespec='seconds')}", f"{pfx(h)}#{hid} {text}")
         return text
 
 

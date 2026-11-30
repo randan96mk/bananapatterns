@@ -109,7 +109,8 @@ def test_strong_follow_ups_by_code_land_on_the_right_call(day):
     assert [fu(out, i) for i in (54, 55, 56)] == [("follow_up", H[50])] * 3 and bk.load(H[50])["status"] == "paused"
     assert fu(out, 65) == ("follow_up", H[61]) and out[65]["act"]["action"] == "partial"
     assert fu(out, 66) == ("follow_up", H[61])
-    assert fu(out, 69) == ("follow_up", H[67]) and out[69]["line"] == "entry allowed at the market"
+    # "active" on an "above 186" call (no quote yet): the trigger still decides (30 Nov: activation respects the level)
+    assert fu(out, 69) == ("follow_up", H[67]) and out[69]["line"] == "channel active · the level 186 decides · waiting at the trigger"
 
 
 def test_plan_posts_go_to_the_newest_call_lacking_the_piece(day):

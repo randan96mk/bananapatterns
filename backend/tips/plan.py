@@ -294,16 +294,19 @@ def entry_hit(plan: dict, run: dict, ltp: float, spot: Optional[float] = None) -
     """Does this quote fill the entry? (market / not "when comes": the first quote; zone / at when comes: inside or
     through the zone in the trade's favour; above / below: the trigger; an index level: the index quote `spot`.)
     Activation words never gate an entry that has a level: only an at / zone / market entry with wait words waits for
-    the channel's "active" (run.allowed). A suspect level (level_suspect) never fills: it waits for the correction."""
+    the channel's "active" (run.allowed). The channel's "active" (run.allowed) fills at once only a market / at / zone
+    entry (and an index level); an above / below premium entry still waits for its trigger (30 Nov: "active" under
+    "above 578" is not a fill at 539). A suspect level (level_suspect) never fills: it waits for the correction."""
     if (plan.get("entry") or {}).get("suspect"):
         return False
-    if run.get("allowed"):
-        return True
     e = plan.get("entry") or {}
     m = e.get("mode") or "market"
+    allowed = bool(run.get("allowed"))
+    if allowed and (is_spot(e) or m not in ("above", "below") or e.get("lo") is None):
+        return True
     if is_spot(e):
         return spot_hit(e, plan.get("side"), plan.get("opt_type"), spot)
-    if e.get("needs_activation"):
+    if e.get("needs_activation") and not allowed:
         return False
     if m == "market" or (m in ("at", "zone") and not e.get("when_comes")):
         return True
@@ -489,6 +492,10 @@ DAY_CLOSE_RE = re.compile(r"\b(?:temporarily\s+)?clos(?:e|ing)\s+(?:the\s+|for\s
 
 AVOID_RE = re.compile(r"\b(avoid|don'?t (enter|take)|not now|cancel|not\s+activ(?:e|ated))\b")
 WAIT_RE = re.compile(r"\s*wait(?:ing)?(?:\s+for\s+(?:the\s+)?(?:next|right)?\s*level(?:\s+to\s+activ(?:e|ate))?)?\W*")
+# ⏳ wait words inside a longer post ("Cmp near 550  Wait for level to cross", 30 Nov): a "cmp N" with one of these is a
+# wait, never an activation (plan.followup_action and filter.strong_kind share it)
+WAIT_WORDS = re.compile(r"\bwait(?:ing)?\b|\bto cross\b|\bif (?:it )?sustains?\b|\babove .* (?:only|then)\b|\bnot yet\b|\bhold on\b")
+ACTIVE_WORDS = re.compile(r"(?<!not )\b(active|activated|triggered|start taking|enter now|entry done|take it)\b")
 
 
 def add_of(text: str) -> Optional[dict]:
@@ -543,6 +550,8 @@ def day_closed(text: str) -> bool:
 def followup_action(text: str) -> dict:
     """What a follow-up says, by code: {action: exit|sl_hit|stop|trail|partial|add|active|avoid|wait|targets|price|note,
     n, value, spot, cost, rest_stop, lots, level, size_lots}. "wait" / "wait for next level" = wait (logged, no action);
+    "cmp N" with a wait phrase (WAIT_WORDS: "Cmp near 550  Wait for level to cross") = wait with value N, never active
+    (an explicit "active" / "enter now" / "take it" wins; a bare "cmp 550" stays active);
     "not active" = avoid; "Century done" = a result (targets); "2 lots\n\nAdd 2 lots near 700" = the add with size_lots 2. Precedence inside ONE post: SL hit / exit (full; "book 156 full") > partial
     (book part / half / "book" alone) > stop change > add (lots, level) > size ("2-2 lots"; "buy 2 lots here" = active
     with lots) > trail > targets > avoid > active > price > note. A booking with a stop figure is a partial whose
@@ -587,9 +596,13 @@ def followup_action(text: str) -> dict:
         return {"action": "avoid"}
     if WAIT_RE.fullmatch(low):                          # "wait" / "wait for next level": no action, logged
         return {"action": "wait"}
-    if re.search(r"(?<!not )\b(active|activated|triggered|start taking|enter now|entry done|take it)\b", low) or re.search(r"\bcmp\b", low):
+    explicit = ACTIVE_WORDS.search(low)
+    if explicit or re.search(r"\bcmp\b", low):
         m = re.search(r"\bcmp\b\D{0,20}(\d+(?:\.\d+)?)", low)
-        return {"action": "active", "value": float(m.group(1)) if m else None}
+        val = float(m.group(1)) if m else None
+        if not explicit and WAIT_WORDS.search(low):     # ⏳ "Cmp near 550  Wait for level to cross" (30 Nov): a wait, the figure logged
+            return {"action": "wait", "value": val}
+        return {"action": "active", "value": val}
     if re.search(r"\d", low):
         return {"action": "price"}
     return {"action": "note"}
