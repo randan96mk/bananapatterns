@@ -720,6 +720,35 @@ def check_maintenance(sec: "MaintenanceConfig") -> None:
         raise ValueError("archive_days must be at least 30")
 
 
+@dataclass
+class DeployConfig:
+    """🚀 Auto-deploy: a timer on the server (deploy/auto_update.sh, every 2 min) asks GET /api/deploy/control and pulls
+    main when it moved; on trading days it holds between hold_from and hold_to (IST) unless the newest commit message
+    carries force_marker. Weekends and NSE holidays never hold."""
+    auto: bool = True                      # the switch the server's script obeys
+    hold_from: str = "09:00"               # HH:MM (IST), trading days only
+    hold_to: str = "15:45"                 # HH:MM (IST); deploys wait until then
+    force_marker: str = "[deploy now]"     # in the newest commit message: deploy even inside the hold window
+    telegram: bool = True                  # the 🚀 / ⛔ / 🔴 / ⏸ lines on Telegram
+
+
+def _hhmm(v) -> int:
+    h, _, m = str(v).partition(":")
+    if not (len(h) in (1, 2) and len(m) == 2 and h.isdigit() and m.isdigit() and 0 <= int(h) < 24 and 0 <= int(m) < 60):
+        raise ValueError(f"{v!r} must be HH:MM")
+    return int(h) * 60 + int(m)
+
+
+def check_deploy(sec: "DeployConfig") -> None:
+    """🚀 hold_from / hold_to are HH:MM with from before to; the force marker is not empty."""
+    a, b = _hhmm(sec.hold_from), _hhmm(sec.hold_to)
+    if a >= b:
+        raise ValueError("hold_from must be before hold_to")
+    sec.hold_from, sec.hold_to = f"{a // 60:02d}:{a % 60:02d}", f"{b // 60:02d}:{b % 60:02d}"
+    if not str(sec.force_marker).strip():
+        raise ValueError("force_marker must not be empty")
+
+
 def check_market(sec: "MarketConfig") -> None:
     """📈 kronos_show shadow|cards, interval_s ≥ 30, horizon_min 15|30, samples 1-30, port 1024-65535."""
     if sec.kronos_show not in ("shadow", "cards"):
@@ -929,7 +958,8 @@ PERSISTED_SECTIONS = {"ingest": IngestConfig, "bases": BaseConfig, "screen": Scr
                       "market": MarketConfig, "breakout": BreakoutConfig,
                       "paper": PaperConfig, "real": RealConfig,
                       "options": OptionsConfig, "ai": AIConfig,
-                      "tips": TipsConfig, "maintenance": MaintenanceConfig, "crypto": CryptoConfig}
+                      "tips": TipsConfig, "maintenance": MaintenanceConfig, "crypto": CryptoConfig,
+                      "deploy": DeployConfig}
 
 
 @dataclass
@@ -951,6 +981,7 @@ class AppConfig:
     tips: TipsConfig = field(default_factory=TipsConfig)
     maintenance: MaintenanceConfig = field(default_factory=MaintenanceConfig)
     crypto: CryptoConfig = field(default_factory=CryptoConfig)
+    deploy: DeployConfig = field(default_factory=DeployConfig)
     server: ServerConfig = field(default_factory=ServerConfig)
 
     def section(self, name: str):
@@ -983,10 +1014,11 @@ class AppConfig:
             elif isinstance(current, str):
                 value = str(value)
             setattr(sec, key, value)
-        if name in ("alerts", "ai", "options", "tips", "maintenance", "real", "market", "crypto"):
+        if name in ("alerts", "ai", "options", "tips", "maintenance", "real", "market", "crypto", "deploy"):
             try:
                 {"alerts": check_alert_times, "ai": check_ai_times, "options": check_options_times, "tips": check_tips,
-                 "maintenance": check_maintenance, "real": check_real, "market": check_market, "crypto": check_crypto}[name](sec)
+                 "maintenance": check_maintenance, "real": check_real, "market": check_market, "crypto": check_crypto,
+                 "deploy": check_deploy}[name](sec)
             except ValueError:
                 for key in values:                       # roll back this update
                     setattr(sec, key, getattr(before, key))

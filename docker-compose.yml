@@ -3,7 +3,10 @@
 # token are used as with ./start.sh. Run one copy at a time: two copies would send every alert twice.
 services:
   banana:
-    build: .
+    build:
+      context: .
+      args:
+        BP_GIT_SHA: ${GIT_SHA:-}               # 🚀 the commit being built (docker.sh sets GIT_SHA; empty without git)
     image: bananapatterns:latest
     container_name: bananapatterns
     restart: unless-stopped

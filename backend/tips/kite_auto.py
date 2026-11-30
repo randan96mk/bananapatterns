@@ -39,6 +39,7 @@ from backend.tips.book import TipsError
 logger = setup_logger("tips")
 
 AUTO = "🤖 Kite AUTO · "
+REFUSED_WAIT_S = 20                                  # after Kite refused an entry, the next auto attempt waits this long
 RETRY_CAUSES = ("market", "window", "max_open", "kill", "login", "entries", "loss", "mismatch", "day_closed")     # these can clear on their own
 
 
@@ -181,10 +182,12 @@ def _note(config, h: dict, cause: str, text: str, now: datetime, notify: bool) -
     ko.save_kite(h)
 
 
-def auto_arm(config, client, h: dict, now: Optional[datetime] = None, notify: bool = True, fold: Optional[str] = None) -> Optional[dict]:
+def auto_arm(config, client, h: dict, now: Optional[datetime] = None, notify: bool = True, fold: Optional[str] = None,
+             wait: bool = True) -> Optional[dict]:
     """Arm one hint in auto mode (see the module doc). Returns the hint when it was armed, else None. `fold`: the
     caller's own message carries the outcome, so "armed" (the plan completed + armed line) or "all" (the new call's
-    "auto: …" line: the "not armed · …" line too) is not pushed here (still logged on the card)."""
+    "auto: …" line: the "not armed · …" line too) is not pushed here (still logged on the card). A refusal is not
+    final: the next attempt comes at least REFUSED_WAIT_S later (`wait` False: the channel's "active", a fresh signal)."""
     now = now or _now()
     push_armed = notify and not fold
     if fold == "all":
@@ -195,8 +198,11 @@ def auto_arm(config, client, h: dict, now: Optional[datetime] = None, notify: bo
     k = ko.kstate(h)
     if k["state"] != "none" or h.get("status") in ("closed", "expired", "skipped", "paused") or h.get("source") not in ("live", "preview"):
         return None
-    if "refused" in ((k.get("auto") or {}).get("causes") or []) or "plan_day" in ((k.get("auto") or {}).get("causes") or []):
+    if "plan_day" in ((k.get("auto") or {}).get("causes") or []):
         return None
+    ref = _since((k.get("auto") or {}).get("refused_at"), now)
+    if wait and ref is not None and (now - ref).total_seconds() < REFUSED_WAIT_S:
+        return None                                      # 30 Nov: Kite refused it a moment ago; the next pass tries again
     plan = h.get("plan") or {}
     if plan.get("day") and plan["day"] != now.date().isoformat():
         return None                                      # planned for another day (a post after the close: the next open)
@@ -214,8 +220,9 @@ def auto_arm(config, client, h: dict, now: Optional[datetime] = None, notify: bo
         _note(config, h, "day_closed", f"the channel closed the day at {closed.get('at_label')}", now, False)
         return None
     rearm = bool((k.get("auto") or {}).get("rearm"))
-    if [r for r in ko.rows_for(h["id"]) if r["leg"] == "entry" and r["status"] != "voided" and not (rearm and r["status"] == "cancelled")]:
-        return None                                      # one Kite entry per hint, never re-entered
+    if [r for r in ko.rows_for(h["id"]) if r["leg"] == "entry" and r["status"] not in ("voided", "failed")
+            and not (rearm and r["status"] == "cancelled")]:
+        return None                                      # one Kite entry per hint, never re-entered (an order Kite never accepted is none)
     same = _same_contract_today(h, now.date().isoformat(), config)
     if same:
         _note(config, h, "one", same, now, notify)
@@ -232,10 +239,13 @@ def auto_arm(config, client, h: dict, now: Optional[datetime] = None, notify: bo
     try:
         h = ko.place_entry(config, client, h["id"], lots, by="auto", now=now, auto_rest=True, notify=False)
     except TipsError as exc:
-        _note(config, bk.load(h["id"]) or h, "refused", str(exc), now, notify)
+        h2 = bk.load(h["id"]) or h
+        k2 = ko.kstate(h2)
+        k2["auto"] = {**(k2.get("auto") or {}), "refused_at": now.isoformat(timespec="seconds")}
+        _note(config, h2, "refused", str(exc), now, notify)
         return None
     k = ko.kstate(h)
-    k["auto"] = {"armed_at": now.isoformat(timespec="seconds"), "causes": (k.get("auto") or {}).get("causes") or []}
+    k["auto"] = {"armed_at": now.isoformat(timespec="seconds"), "causes": (k.get("auto") or {}).get("causes") or []}   # refused_at dropped
     ko.save_kite(h)
     arm = k.get("arm") or {}
     tail = _tail(h)
@@ -343,6 +353,12 @@ def on_followup(config, client, hid: int, act: dict, text: str, now: Optional[da
                 ko._log(k, now, f"Kite: plan stop revised {pl.fmt(old)} → {pl.fmt(act['value'])} (channel) · the stop placed on the fill uses it")
                 ko.save_kite(h)
                 return "stop revised for the fill"
+            return None
+        if a == "active" and auto and k["state"] == "none" and (k.get("auto") or {}).get("refused_at"):
+            # 30 Nov: Kite refused the entry at 2:14, the channel said "active" at 2:15: armed now, not "noted"
+            h2 = auto_arm(config, client, h, now, notify, wait=False)
+            if h2 is not None:
+                return "the channel activated after Kite's refusal · " + armed_bits(config, h2)
             return None
         if k["state"] != "entered" or k.get("by") != "auto" or not auto or int(k.get("qty_open") or 0) <= 0:
             return None

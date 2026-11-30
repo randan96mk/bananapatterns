@@ -77,6 +77,8 @@ export const backups = () => req('GET', '/api/backups');
 export const backupsRun = () => req('POST', '/api/backups/run');
 export const maintenance = () => req('GET', '/api/maintenance');                    // 🧹 archive and vacuum
 export const maintenanceArchive = () => req('POST', '/api/maintenance/archive');
+export const getDeploy = () => req('GET', '/api/deploy');                          // 🚀 auto-deploy (the server pulls main)
+export const putDeploySettings = (body) => req('PUT', '/api/deploy/settings', body);   // auto / hold_from / hold_to / telegram
 export const realReconcile = (days = 30) => req('GET', `/api/real/reconcile?days=${days}`);
 export const realKronos = () => req('GET', '/api/real/kronos');                 // 📈 the candle model on the open positions
 export const corpActions = () => req('GET', '/api/corp-actions');

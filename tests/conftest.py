@@ -30,7 +30,8 @@ def tmp_db(tmp_path, monkeypatch):
     monkeypatch.setattr("backend.ai.client._http", _no_ai)                       # 🤖 no AI service in tests (test_ai_* fake it)
     monkeypatch.setattr("backend.alerts.dispatch._now", lambda: datetime(2026, 11, 17, 12, 0, tzinfo=IST))   # 🤖 outside the quiet hours
     monkeypatch.setattr("backend.tips.vision.MEDIA_DIR", tmp_path / "tips_media")   # 📷 screenshots never touch data/
-    monkeypatch.setattr("backend.market.reads.queue_hint", lambda *a, **kw: False)   # 📈 no background market reads (test_market_read turns them on)
+    monkeypatch.setattr("backend.market.reads.queue_hint", lambda *a, **kw: False)
+    monkeypatch.setenv("BP_DEPLOY_STATE", str(tmp_path / "auto_update.json"))     # 🚀 the auto-deploy state file never read from data/   # 📈 no background market reads (test_market_read turns them on)
     from backend.database.models import init_db
     from backend.market import reads as _rd
     _rd.invalidate()                                                             # ⏱ the scorecard / index-facts cache never crosses a test

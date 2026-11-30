@@ -37,6 +37,9 @@ COPY run.py .
 COPY --from=web /web/build frontend/build
 RUN useradd --uid 1000 --create-home app && mkdir -p data logs && chown -R app:app /app
 USER app
+# 🚀 the commit this image was built from (docker.sh passes `git rev-parse HEAD`; empty without git): shown on System (last, so a new commit rebuilds nothing above)
+ARG BP_GIT_SHA=
+ENV BP_GIT_SHA=$BP_GIT_SHA
 EXPOSE 8000
 HEALTHCHECK --interval=60s --timeout=5s --start-period=40s --retries=3 \
     CMD python -c "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/health', timeout=4)"

@@ -874,6 +874,40 @@ def maintenance_archive():
         raise HTTPException(409, str(exc))
 
 
+# --- 🚀 auto-deploy (the server pulls main: deploy/auto_update.sh on a systemd timer) ---------------------------------
+
+class DeploySettings(BaseModel):
+    auto: Optional[bool] = None
+    hold_from: Optional[str] = None
+    hold_to: Optional[str] = None
+    telegram: Optional[bool] = None
+
+
+@router.get("/deploy/control")
+def deploy_control():
+    """What the server's script obeys: {enabled, allowed_now, why, force_marker, deployed, hold_from, hold_to, until}."""
+    from backend import deploy
+    return deploy.control(S().config)
+
+
+@router.get("/deploy")
+def deploy_status():
+    """🚀 The System card: the state file, the control, timer_seen, the hold window, the lines and the last 20 events."""
+    from backend import deploy
+    return deploy.status(S().config)
+
+
+@router.put("/deploy/settings")
+def deploy_settings(req: DeploySettings):
+    """auto / hold_from / hold_to / telegram (HH:MM, from before to; 422 otherwise), saved like PUT /config/deploy."""
+    from backend import deploy
+    values = req.model_dump(exclude_none=True)
+    if not values:
+        raise HTTPException(422, f"nothing to change; send any of {list(deploy.SETTINGS_KEYS)}")
+    put_config("deploy", values)
+    return deploy.status(S().config)
+
+
 @router.get("/real/reconcile")
 def real_reconcile(days: int = Query(30, ge=1, le=365)):
     """💰 vs 📝: every paper fill of the real variant's account in the last `days` against the real order sent that

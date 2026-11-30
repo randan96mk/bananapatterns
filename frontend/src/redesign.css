@@ -959,3 +959,21 @@ body.btc-full-open { overflow: hidden; }
 }
 .rd .tp-state.sm { font-size: 9.5px; line-height: 15px; padding: 0 5px; margin-left: 8px; }
 .rd .hk-call .tp-state.sm { margin-left: 4px; }
+
+/* 🚀 System › Connections · Auto-deploy: wrapped lines (never clipped), the switches and the hold window, the events fold */
+.rd .dp-lines { padding: 8px 14px 2px; display: grid; gap: 5px; font-size: 12.5px; line-height: 1.35; min-width: 0; }
+.rd .dp-lines > div { overflow-wrap: anywhere; min-width: 0; }
+.rd .dp-lines .dp-warn { color: var(--warn); }
+.rd .dp-ctl { display: flex; flex-wrap: wrap; gap: 8px 16px; align-items: center; padding: 8px 14px 2px; min-width: 0; }
+.rd .dp-hold { display: inline-flex; flex-wrap: wrap; gap: 6px; align-items: center; font-size: 12.5px; color: var(--muted); min-width: 0; }
+.rd .dp-hold input { font: inherit; font-size: 12.5px; color: var(--text); background: var(--hover); border: 1px solid var(--border); border-radius: 6px; padding: 2px 6px; max-width: 110px; }
+.rd .dp-card .rnote { overflow-wrap: anywhere; }
+.rd .dp-ev { margin: 0 14px 10px; }
+.rd .dp-ev > summary { font-size: 12px; }
+.rd .dp-row { display: grid; grid-template-columns: 110px 82px 60px minmax(0, 1fr); gap: 8px; padding: 4px 0; border-bottom: 1px solid var(--rowline); font-size: 12px; min-width: 0; }
+.rd .dp-row > * { min-width: 0; overflow-wrap: anywhere; } .rd .dp-row b { font-weight: 600; }
+.rd .dp-sha { font-family: var(--num-font, ui-monospace), ui-monospace, Menlo, monospace; }
+@media (max-width: 760px) {
+  .rd .dp-row { grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); }
+  .rd .dp-row .dp-t { grid-column: 1 / -1; }
+}

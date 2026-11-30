@@ -23,6 +23,7 @@ bananapatterns.com's terms forbid scraping: it is used only for design inspirati
 1. [Quick start (Mac)](#quick-start-mac)
 2. [Run with Docker](#run-with-docker-mac-later-a-cloud-server)
    - [Cloud (Oracle + Tailscale)](#cloud-oracle--tailscale): full runbook in [docs/CLOUD.md](docs/CLOUD.md)
+   - [Auto-deploy (the server pulls main)](#auto-deploy-the-server-pulls-main)
 3. [Daily workflow](#daily-workflow)
 4. [Architecture](#architecture)
 5. [Project layout (code guide)](#project-layout-code-guide)
@@ -305,6 +306,42 @@ Keep your `.env` as it is: it is read at start-up and never copied into the imag
   `docker.sh`. `BP_HOST=0.0.0.0` inside the container; `./start.sh` keeps `127.0.0.1`. The container runs as
   your user (`docker.sh` passes `BP_UID` / `BP_GID`), so it can always write `data/` and `logs/`; only
   `update` rebuilds, so a plain `up` needs no internet.
+
+## Auto-deploy (the server pulls main)
+
+The server sits behind Tailscale with no inbound port, so nothing from GitHub can reach it. Instead it **pulls**: a
+systemd timer runs `deploy/auto_update.sh` every 2 minutes. The script:
+
+1. asks the running app `GET /api/deploy/control` whether it may deploy now (if the app does not answer, it does
+   nothing, unless the previous run stopped in the middle of a deploy, which it then finishes);
+2. runs `git fetch origin main`; when `origin/main` is level with the server it only notes the check;
+3. when main is ahead and deploying is allowed, runs `git checkout main` + `./docker.sh update`, then waits up to
+   120 s for `/health`;
+4. if the update fails or health never comes back, **rolls back**: `git checkout <previous commit>` +
+   `./docker.sh rebuild`. That commit is not tried again; the next new commit on main deploys normally. If even the
+   rollback is not healthy, the state is `down` and Telegram says to check the server.
+
+Install it once on the server (from the repo folder, as your own user with sudo):
+
+```bash
+sudo ./deploy/install_auto_update.sh     # writes bananapatterns-update.service + .timer, starts the timer
+systemctl list-timers bananapatterns-update.timer
+journalctl -u bananapatterns-update.service -n 50
+tail -f logs/auto_update.log
+```
+
+- **Hold window**: on trading days (not weekends, not NSE holidays) nothing deploys from 9:00 AM to 3:45 PM IST; a
+  merge during the market waits and goes out at 3:45 PM. The window is set on **System › Connections › 🚀 Auto-deploy**.
+- **Force marker**: put `[deploy now]` in the newest commit message on main (e.g. the merge commit) to deploy inside
+  the hold window.
+- **Pause**: the **auto-deploy** switch on the same card (the script asks the app every time). **Telegram lines**
+  turns off the 🚀 deployed / ⛔ rolled back / 🔴 down / ⏸ held messages.
+- **Where things are**: the state in `data/auto_update.json` (the card reads it; its last 20 events are on the card's
+  events fold), everything the script and `docker.sh` print in `logs/auto_update.log`. The app shows the commit it runs
+  (`docker.sh` builds it into the image as `BP_GIT_SHA`).
+- **Remove**: `sudo ./deploy/uninstall_auto_update.sh` (the app keeps running; deploy by hand with `./docker.sh update`).
+- A change to `.env`, `docker-compose.yml` or the Ollama service **still needs a manual `./docker.sh update`** on the
+  server: `.env` is not in git, and a compose or Ollama change is best watched by hand.
 
 ## Daily workflow
 
@@ -2161,6 +2198,11 @@ never averages, never re-enters after a stop, and stops for the day at the loss 
   cancelled + `MARKET` exit; trail / TSL at cost → the stop to cost (never lower for a buy); "modify SL to N", "REST
   STOPLOSS 530", "REVISE SL 298", "sl now 298" → the stop's trigger; book part → half the open lots at market (one lot
   open: `kite_auto_book_part`). One Telegram line each. In click mode these stay informational. Never averages.
+  A premium above / below entry is planned on a fresh Kite quote, and an SL trigger Kite refuses because the premium
+  already trades past it ("…higher than the last traded price (670.30)") is re-planned once at Kite's price: within
+  `CHASE_MAX` (10 %) it goes at `MARKET` in the same step (the failed row kept), past it the usual "not chased" refusal
+  (click and auto alike). A refusal is not final in auto: an order Kite never accepted does not count as the hint's one
+  entry, so the next pass at least 20 s later (or the channel's "active") arms it again, Telegram saying "refused" once.
 - **A fresh call on a contract traded earlier today** (`kite_reenter`, default `new call`): once the earlier position is
   closed, auto arms the new call like any other; a contract still armed or open under another hint is never entered
   twice. `never` keeps one entry per contract per day (the second call waits for your click). Added 23 Nov after the
