@@ -2032,6 +2032,21 @@ reads its tables. Every number comes from code (quotes); the channel's "target d
   (tag, order row, ledger), so on its fill the entry becomes the average and the resting SL's quantity goes up to the
   total. The line: "size matched: +1 lot at 274.5 (channel 2 lots)" or "size not matched: price 2.3 % from the fill" /
   "… over kite_max_lots" / "… 3 min after the fill (limit 2)". A dry run uses the simulator. No model call anywhere.
+- **"Cmp N, wait" is not an activation; "active" respects an above / below level; opt-in exit on "not active"** (30 Nov,
+  hint #43). A follow-up that quotes the price together with a wait phrase ("Cmp near 550  Wait for level to cross";
+  `plan.WAIT_WORDS`: wait / to cross / if it sustains / above … only|then / not yet / hold on) is a **wait**, never an
+  activation: the card and Telegram say "the channel says wait · cmp 550 · no action", the record run is not allowed and a
+  resting Kite order stays as it is (an explicit "active" / "enter now" / "take it" still wins; a bare "cmp 550" stays
+  an activation). The channel's "active" fills at once only a market / at / zone entry (and an index level): an **above /
+  below** premium entry still waits for its trigger, on the record ("entry reached" only at 578) and on Kite — a resting
+  SL-M / LIMIT the LTP has not crossed keeps resting ("channel active · level 578 not crossed (now 550) · waiting at the
+  trigger"); once the LTP is past the level, "active" cancels it and sends at market as before. **Exit on "not active"**
+  (`tips.kite_exit_on_not_active`, **off by default**; `kite_exit_on_not_active_min`, default 10, 1 … 30): on, a "not
+  active" / "avoid" / "cancel" / "don't take" within that many minutes of a Kite fill that came from the channel's
+  activation (sent at MARKET by "active", never a fill at the level) exits it once at market (the stop cancelled, the
+  ledger, "exited at market on 'not active' (activation fill 4 min ago) · −₹120"); refusals are logged ("not exited: 12
+  min after the fill (limit 10)", "not exited: the fill came from the level, not an activation"); never with the kill
+  switch on; a dry run uses the simulator. Off, the text is today's. No model call anywhere.
 
 **What is automatic, what is not**
 - Automatic: storing and sorting posts, decoding, planning, the record, and — **only for hints you took** — the paper

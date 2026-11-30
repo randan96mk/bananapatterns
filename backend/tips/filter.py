@@ -290,6 +290,7 @@ S_RESULT = re.compile(r"\b(?:tgt|target)s?\s*\d?\s*(?:(?:and|&|,|/)\s*\d\s*)?(?:
                       r"\b(?:t?sl|stop\s*loss|stoploss)\s*(?:hit|triggered|gone)\b|\bcentury\b")
 S_BOOK = re.compile(r"\b(?:book|booking|exit|exited|trail|trailing|tsl|npnl)\b")
 S_ACTIVE = re.compile(r"(?<!not )\b(?:active|activated)\b|\bcmp\s*[:\-]?\s*\d")
+S_CMP = re.compile(r"\bcmp\b\D{0,20}\d")                 # "cmp 550" / "Cmp near 550": with a wait phrase it is a wait
 S_GENERAL = re.compile(r"\b(?:all|any)\s+(?:the\s+)?(?:trades|calls|positions)\b|\bexit them\b")     # a reminder to everyone, not one call
 
 
@@ -304,6 +305,8 @@ def strong_kind(text: str) -> Optional[str]:
         return "book"
     if pl.AVOID_RE.search(low):
         return "avoid"
+    if S_CMP.search(low) and not pl.ACTIVE_WORDS.search(low) and pl.WAIT_WORDS.search(low) and len(re.findall(r"\w+", low)) <= 12:
+        return "wait"                                   # ⏳ "Cmp near 550  Wait for level to cross" (30 Nov): never an activation
     if S_ACTIVE.search(low) and len(re.findall(r"\w+", low)) <= 6:
         return "active"
     if pl.WAIT_RE.fullmatch(low):

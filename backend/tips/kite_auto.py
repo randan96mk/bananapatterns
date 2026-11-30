@@ -14,7 +14,9 @@
              Telegram line each. In click mode these stay informational (you press the buttons).
   any mode   "add more near 440" is never an order ("add-on ignored (never averaged)"); avoid / cancel / not now / an
              SL hit or exit before the fill cancel an unfilled entry; "active" sends an armed_wait entry, or cancels a
-             resting level order not filled yet and sends it at MARKET.
+             resting level order not filled yet and sends it at MARKET (an above / below level the LTP has not crossed
+             keeps resting at its trigger); with tips.kite_exit_on_not_active on, "not active" within
+             kite_exit_on_not_active_min of an activation fill exits at market.
   housekeep  every Syncer pass: an armed_watch entry buys at market on the index cross; an armed_wait one goes when the
              channel has activated; an unfilled entry is cancelled at the end of the entry window, at the time stop
              or the next day; a Kite position still open at the time stop is exited at market (not a hold-to-expiry
@@ -322,6 +324,10 @@ def on_followup(config, client, hid: int, act: dict, text: str, now: Optional[da
         sized = _on_size(config, cl, h, act, now) if a in ("size", "active") and act.get("lots") and not act.get("matched") else None
         if a == "size":
             return sized
+        if a == "avoid" and k["state"] == "entered":     # ⏏ kite_exit_on_not_active (opt-in): "not active" right after an activation fill
+            ln = ko.exit_on_not_active(config, client, h, now, notify)
+            if ln is not None:
+                return ln
         if k["state"] in ko.ARMED:
             if a in ("avoid", "sl_hit", "exit"):
                 ko.disarm(config, cl, h, now, f'the channel: "{quote}"', notify)

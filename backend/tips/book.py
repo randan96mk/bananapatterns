@@ -792,13 +792,23 @@ def channel_action(config, h: dict, act: dict, text: str, now: datetime, ltp: Op
         else:
             out = "noted"
     elif a == "wait":
-        out = "the channel says wait · no action"
+        v = act.get("value")
+        out = f"the channel says wait · cmp {pl.fmt(v)} · no action" if v is not None else "the channel says wait · no action"
     elif a == "active":
         for r in (run, (pos or {}).get("run")):
             if r:
                 r["paused"] = False
                 r["allowed"] = True
-        out = "entry allowed at the market" if run and run.get("state") == "waiting" else "noted"
+        e = (h.get("plan") or {}).get("entry") or {}
+        lo = e.get("lo")
+        lvl = e.get("mode") in ("above", "below") and not pl.is_spot(e) and lo is not None
+        under = lvl and ltp is not None and (ltp < float(lo) if e["mode"] == "above" else ltp > float(lo))
+        if run and run.get("state") == "waiting" and under:     # 30 Nov: "active" under "above 578" waits for the trigger
+            out = f"channel active · level {pl.fmt(lo)} not crossed · waiting at the trigger"
+        elif run and run.get("state") == "waiting" and lvl and ltp is None:
+            out = f"channel active · the level {pl.fmt(lo)} decides · waiting at the trigger"
+        else:
+            out = "entry allowed at the market" if run and run.get("state") == "waiting" else "noted"
     elif a == "targets":
         hits = len(((pos or {}).get("run") or run or {}).get("hits") or [])
         tg = (h.get("plan") or {}).get("targets") or []

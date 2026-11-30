@@ -403,7 +403,7 @@ def test_the_sensex_pe_sequence_with_the_plan_in_a_second_post(monkeypatch):
     assert [out[i]["kind"] for i in (6, 7)] == ["chatter", "chatter"]
     h = bk.load(hid)
     assert h["targets"] == [745, 770, 800, 850, 900] and h["stop"]["value"] == 550      # "tgt 1 done" changed no level
-    assert out[3]["line"] == "entry allowed at the market"
+    assert out[3]["line"] == "channel active · the level 685 decides · waiting at the trigger"   # an above level: the trigger decides
 
 
 def test_a_saved_old_time_stop_moves_to_the_new_default():
