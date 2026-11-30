@@ -2198,6 +2198,11 @@ never averages, never re-enters after a stop, and stops for the day at the loss 
   cancelled + `MARKET` exit; trail / TSL at cost → the stop to cost (never lower for a buy); "modify SL to N", "REST
   STOPLOSS 530", "REVISE SL 298", "sl now 298" → the stop's trigger; book part → half the open lots at market (one lot
   open: `kite_auto_book_part`). One Telegram line each. In click mode these stay informational. Never averages.
+  A premium above / below entry is planned on a fresh Kite quote, and an SL trigger Kite refuses because the premium
+  already trades past it ("…higher than the last traded price (670.30)") is re-planned once at Kite's price: within
+  `CHASE_MAX` (10 %) it goes at `MARKET` in the same step (the failed row kept), past it the usual "not chased" refusal
+  (click and auto alike). A refusal is not final in auto: an order Kite never accepted does not count as the hint's one
+  entry, so the next pass at least 20 s later (or the channel's "active") arms it again, Telegram saying "refused" once.
 - **A fresh call on a contract traded earlier today** (`kite_reenter`, default `new call`): once the earlier position is
   closed, auto arms the new call like any other; a contract still armed or open under another hint is never entered
   twice. `never` keeps one entry per contract per day (the second call waits for your click). Added 23 Nov after the

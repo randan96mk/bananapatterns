@@ -74,6 +74,7 @@ ARMED = ("armed", "armed_watch", "armed_wait")  # an entry not filled yet: resti
 WORKING = ARMED + ("entered",)                 # a hint with something on Kite (or armed for it)
 ARM_KEYS = ("kind", "order_type", "price", "trigger", "level", "level_kind", "index", "dir", "text", "what")
 CHASE_MAX = 0.10                               # a level already passed by more than this is not chased at market
+TRIGGER_LTP_RE = re.compile(r"trigger price .* (higher|lower) than the last traded price \(([\d.]+)\)", re.I)   # Kite's SL refusal
 SYNC_FAST_S, SYNC_IDLE_S = 10, 30
 SYNC_WATCH_S = 5                               # the Syncer's tick while a Kite position is open (the target watch)
 QUOTE_STALE_S = 6                              # an LTP older than this is read again by the watch (real Kite only)
@@ -644,6 +645,44 @@ def _send_entry(config, client, h: dict, ep: dict, now: datetime, by: str) -> di
     return r
 
 
+def entry_ltp(h: dict, client, now: datetime) -> Optional[float]:
+    """The LTP an entry is planned on: a premium above / below level (a stop-entry, where the price decides SL trigger
+    vs MARKET) reads a fresh quote (fresh_ltp: one Kite quote when the stored tick is older than QUOTE_STALE_S; 30 Nov:
+    the stored tick was under 670, Kite's last 670.30); every other entry keeps the stored tick."""
+    e = entry_of(h)
+    if e.get("mode") in ("above", "below") and not pl.is_spot(e) and e.get("lo") is not None:
+        return fresh_ltp(h, client, now)
+    return bk.last_ltp(h)
+
+
+def _send_or_market(config, client, h: dict, ep: dict, now: datetime, by: str) -> dict:
+    """_send_entry, with ONE retry: an SL / SL-M entry Kite refuses because the premium already trades past the trigger
+    ("Trigger price for stoploss buy orders should be higher than the last traded price (670.30)", 30 Nov) is planned
+    again at Kite's own last price: entry_plan then says MARKET (within CHASE_MAX: sent now, its own row; the failed row
+    stays) or refuse (past the cap: that refusal is raised). Any other refusal is raised as it was. Returns the plan sent."""
+    try:
+        _send_entry(config, client, h, ep, now, by)
+        return ep
+    except TipsError as exc:
+        if ep.get("order_type") not in ("SL", "SL-M"):
+            raise
+        k = kstate(h)
+        msg = f"{(k['legs'].get('entry') or {}).get('note') or ''} {exc}"
+        m = TRIGGER_LTP_RE.search(msg)
+        if not m:
+            raise
+        last = m.group(2).rstrip(".")
+        ep2 = entry_plan(h, float(last))
+        if ep2.get("refuse"):
+            _log(k, now, f"Kite: SL trigger {pl.fmt(ep.get('trigger'))} refused (last {last}) · {ep2['refuse']}")
+            raise TipsError(409, ep2["refuse"])
+        if ep2.get("order_type") != "MARKET":
+            raise
+        _log(k, now, f"Kite: SL trigger {pl.fmt(ep.get('trigger'))} refused (last {last}) · sent at market instead")
+        _send_entry(config, client, h, ep2, now, by)
+        return ep2
+
+
 def place_entry(config, client, hid: int, lots: Optional[int] = None, by: str = "click", now: Optional[datetime] = None,
                 auto_rest: bool = False, notify: bool = True) -> dict:
     """The entry for `lots` (default: the post's size, else tips.lots), every guard first. A market entry goes at once
@@ -656,7 +695,7 @@ def place_entry(config, client, hid: int, lots: Optional[int] = None, by: str = 
         n = int(lots) if lots is not None else default_lots(config, h)
         _check(guards(config, client, h, n, now, "entry"))
         qty = n * int(h["lot_size"])
-        ep = entry_plan(h, bk.last_ltp(h))
+        ep = entry_plan(h, entry_ltp(h, client, now))
         if ep.get("refuse"):
             raise TipsError(409, ep["refuse"])
         try:                                            # 🤖 the pre-flight read (tips.ai_preflight): queued, the arm goes on at once
@@ -687,7 +726,7 @@ def place_entry(config, client, hid: int, lots: Optional[int] = None, by: str = 
             text = f"Kite: entry armed {entry_side(h)} {qty} · {ep['text']} · the app watches {ep['index']} ({who})"
         else:
             try:
-                _send_entry(config, client, h, ep, now, by)
+                ep = _send_or_market(config, client, h, ep, now, by)
             finally:
                 save_kite(h)
             text = f"Kite: entry placed {entry_side(h)} {qty} {ep['text']} ({who})" + (" · resting on Kite" if ep["kind"] != "market" else "") + \
@@ -734,13 +773,13 @@ def _fire(config, client, h: dict, now: datetime, by: str, why: str, notify: boo
     if bad:
         disarm(config, client, h, now, f"not sent: {bad['text']}", notify=notify)
         raise TipsError(409, bad["text"])
-    ltp = bk.last_ltp(h)
+    ltp = entry_ltp(h, client, now)
     ep = entry_plan(h, ltp, force_market=force_market or was == "armed_watch")
     if ep.get("refuse"):
         disarm(config, client, h, now, ep["refuse"], notify=notify)
         raise TipsError(409, ep["refuse"])
     try:
-        _send_entry(config, client, h, ep, now, by)
+        ep = _send_or_market(config, client, h, ep, now, by)
     except TipsError:
         k.update(state="none", reason="entry refused", arm=None)
         save_kite(h)
