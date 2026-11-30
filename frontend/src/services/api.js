@@ -34,8 +34,6 @@ export const screenSparks = (screen, stage, bars = 120) =>
   req('GET', `/api/screens/${screen}/sparks?stage=${stage}&bars=${bars}`);
 export const marketHealth = () => req('GET', '/api/market/health');
 export const getPlan = () => req('GET', '/api/plan');
-export const getPositions = () => req('GET', '/api/positions');
-export const setStop = (sym, stop) => req('PUT', `/api/positions/${encodeURIComponent(sym)}`, { stop });
 export const runScan = () => req('POST', '/api/screens/scan');
 export const getChanges = (screen = 'bases') => req('GET', `/api/changes?screen=${screen}`);
 export const alertChartUrl = (sym, kind = 'auto', stamp = 0) =>
@@ -68,8 +66,6 @@ export const getToday = () => req('GET', '/api/today');
 export const getTodaySparks = () => req('GET', '/api/today/sparks');
 export const getBreakout = () => req('GET', '/api/breakout');
 export const getBreakoutTrades = (variant, scenario, limit, offset) => req('GET', `/api/breakout/trades?variant=${variant}&scenario=${scenario}&limit=${limit}&offset=${offset}`);
-export const getAttention = () => req('GET', '/api/attention');
-export const getSchedule = () => req('GET', '/api/schedule');
 export const follow = () => req('GET', '/api/follow');
 export const health = () => req('GET', '/api/health');
 export const configChanges = () => req('GET', '/api/config-changes');
@@ -81,12 +77,10 @@ export const getDeploy = () => req('GET', '/api/deploy');                       
 export const putDeploySettings = (body) => req('PUT', '/api/deploy/settings', body);   // auto / hold_from / hold_to / telegram
 export const realReconcile = (days = 30) => req('GET', `/api/real/reconcile?days=${days}`);
 export const realKronos = () => req('GET', '/api/real/kronos');                 // 📈 the candle model on the open positions
-export const corpActions = () => req('GET', '/api/corp-actions');
 export const followRebuild = () => req('POST', '/api/follow/rebuild');
 export const followSettings = (per_position) => req('PUT', '/api/follow/settings', { per_position });
 export const followDefaults = (defaults) => req('PUT', '/api/follow/settings', { defaults });
 export const getPortfolio = (days = 365) => req('GET', `/api/portfolio?days=${days}`);
-export const getOverview = () => req('GET', '/api/overview');
 export const getReal = () => req('GET', '/api/real');
 export const realSettings = (body) => req('POST', '/api/real/settings', body);
 export const realRetry = (symbol, action) => req('POST', '/api/real/retry', { symbol, action });
@@ -124,9 +118,6 @@ export const optionsKill = (on) => req('POST', `/api/options/kill?on=${on}`);
 export const optionsClose = () => req('POST', '/api/options/close');
 export const optionsHold = () => req('POST', '/api/options/hold');
 export const optionsCapital = (capital) => req('POST', '/api/options/capital', { capital });
-export const getOptionsDays = (limit = 30) => req('GET', `/api/options/days?limit=${limit}`);
-export const getOptionsTrades = (limit = 100) => req('GET', `/api/options/trades?limit=${limit}`);
-export const getOptionsChain = () => req('GET', '/api/options/chain');
 export const getOptionsAsif = (days = 60) => req('GET', `/api/options/asif?days=${days}`);   // Report as if · exit rules (replayed from the chain snapshots)
 // 🤖 the local AI (System › AI): switches, the full stop, the model downloads, a test prompt, the job log
 export const getAi = () => req('GET', '/api/ai');
@@ -135,24 +126,19 @@ export const aiStop = () => req('POST', '/api/ai/stop');
 export const aiStart = () => req('POST', '/api/ai/start');
 export const aiPull = () => req('POST', '/api/ai/pull');
 export const aiTest = () => req('POST', '/api/ai/test');
-export const getAiJobs = (limit = 50) => req('GET', `/api/ai/jobs?limit=${limit}`);
 // 🤖 the AI's filing / deal notes and the quality test set
 export const getAiNotes = (params = {}) => { const q = Object.entries(params).filter(([, v]) => v != null && v !== '').map(([k, v]) => `${k}=${encodeURIComponent(v)}`).join('&'); return req('GET', `/api/ai/notes${q ? `?${q}` : ''}`); };
-export const getAiNote = (id) => req('GET', `/api/ai/notes/${id}`);
 export const aiNotesRun = () => req('POST', '/api/ai/notes/run');
 export const aiRerun = () => req('POST', '/api/ai/rerun');
 export const aiTestsetRun = () => req('POST', '/api/ai/testset/run');
 // 🤖 PR 3: suggestions (Home panel + scorecard), the trade "why" lines, ask the app
 const qs = (params = {}) => { const q = Object.entries(params).filter(([, v]) => v != null && v !== '').map(([k, v]) => `${k}=${encodeURIComponent(v)}`).join('&'); return q ? `?${q}` : ''; };
 export const getAiSuggestions = (params = {}) => req('GET', `/api/ai/suggestions${qs(params)}`);
-export const getAiSuggestion = (id) => req('GET', `/api/ai/suggestions/${id}`);
 export const aiSuggestionAccept = (id) => req('POST', `/api/ai/suggestions/${id}/accept`);
 export const aiSuggestionDismiss = (id, reason = 'none') => req('POST', `/api/ai/suggestions/${id}/dismiss`, { reason });
 export const aiSuggestionLater = (id) => req('POST', `/api/ai/suggestions/${id}/later`);
-export const aiSuggestionsRun = () => req('POST', '/api/ai/suggestions/run');
 export const aiSuggestionMute = (kind, muted) => req('POST', '/api/ai/suggestions/mute', { kind, muted });
 export const getAiScorecard = (month) => req('GET', `/api/ai/suggestions/scorecard${qs({ month })}`);
-export const aiWhyRun = () => req('POST', '/api/ai/why/run');
 export const aiAsk = (question) => req('POST', '/api/ai/ask', { question });
 export const getAiAsks = (limit = 10) => req('GET', `/api/ai/asks?limit=${limit}`);
 // 🤖 the AI view: a rating beside every system-suggested stock (reads only; it never acts)
@@ -168,8 +154,6 @@ export const writeWeek = (week) => req('POST', `/api/week/write${qs({ week })}`)
 // 💡 Tips: a channel's calls caught, decoded and scored; a separate paper book (never linked to any strategy).
 export const getTips = () => req('GET', '/api/tips');
 export const getHomeTips = () => req('GET', '/api/home/tips');              // 🏠 Home · 💡 Tips · Kite (no quote / Kite call)
-export const getTipsHints = (params = {}) => req('GET', `/api/tips/hints${qs(params)}`);
-export const getTipsHint = (id) => req('GET', `/api/tips/hints/${encodeURIComponent(id)}`);
 export const tipsTake = (id, body = {}) => req('POST', `/api/tips/hints/${encodeURIComponent(id)}/take`, body);
 export const tipsSkip = (id) => req('POST', `/api/tips/hints/${encodeURIComponent(id)}/skip`, {});
 export const tipsExit = (id) => req('POST', `/api/tips/hints/${encodeURIComponent(id)}/exit`, {});
@@ -180,8 +164,6 @@ export const tipsSymbol = (id, symbol) => req('POST', `/api/tips/hints/${encodeU
 export const tipsStrike = (id, body) => req('POST', `/api/tips/hints/${encodeURIComponent(id)}/strike`, body);
 export const tipsPause = (id) => req('POST', `/api/tips/hints/${encodeURIComponent(id)}/pause`, {});
 export const tipsResume = (id) => req('POST', `/api/tips/hints/${encodeURIComponent(id)}/resume`, {});
-export const getTipsFeed = (params = {}) => req('GET', `/api/tips/feed${qs(params)}`);
-export const getTipsRecord = (params = {}) => req('GET', `/api/tips/record${qs(params)}`);
 export const putTipsSettings = (values) => req('PUT', '/api/tips/settings', values);
 // ⚡ Tips → Kite orders (real money; every action is the owner's click through a confirm)
 export const getTipsKite = () => req('GET', '/api/tips/kite');

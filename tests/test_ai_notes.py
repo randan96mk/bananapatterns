@@ -635,8 +635,8 @@ def test_routes(api, ollama, monkeypatch):
     assert r["total"] == 2 and [x["title"] for x in r["rows"]] == ["Order win", "Weak quarter"]
     assert tc.get("/api/ai/notes?severity=high").json()["total"] == 1 and tc.get("/api/ai/notes?kind=deal&symbol=held").json()["rows"][0]["kind"] == "deal"
     assert tc.get("/api/ai/notes?limit=1&offset=1").json()["rows"][0]["title"] == "Weak quarter" and tc.get("/api/ai/notes?symbol=ZZ").json() == {"rows": [], "total": 0}
-    one = tc.get(f"/api/ai/notes/{r['rows'][1]['id']}").json()
-    assert one["title"] == "Weak quarter" and one["acts"] == [] and tc.get("/api/ai/notes/9999").status_code == 404
+    one = notes.get_note(r['rows'][1]['id'])
+    assert one["title"] == "Weak quarter" and one["acts"] == [] and notes.get_note(9999) is None
     with get_db() as conn:
         conn.execute("INSERT INTO ai_jobs (created, kind, key, status) VALUES (?, 'night', 'note:filing:7', 'running')", (now_ist(),))
     assert tc.post("/api/ai/notes/run").status_code == 409

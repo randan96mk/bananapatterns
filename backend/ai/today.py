@@ -24,8 +24,6 @@ from backend.timefmt import ampm
 
 logger = setup_logger("ai")
 
-PHASES = ("morning", "session", "close", "evening")
-SESSION_END = time(15, 40)                 # the day summary's time: the session view becomes the close view
 RESULTS_SESSIONS = 2                       # results due within this many sessions on a held name go in the watch column
 BOOK_ICON = {"real": "💰", "paper": "📝", "options": "🧩"}
 BOOK_LABEL = {"real": "Real", "paper": "Paper", "options": "Options"}

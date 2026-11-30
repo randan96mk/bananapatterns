@@ -488,11 +488,6 @@ def screens_scan():
     return st.scan()
 
 
-@router.get("/screens")
-def screens_list():
-    return [{"id": k, "description": v} for k, v in SCREENS.items()]
-
-
 @router.get("/screens/{screen}/summary")
 def screens_summary(screen: str):
     _check_screen(screen)
@@ -686,29 +681,6 @@ def market_health(days: int = Query(60, ge=1, le=500)):
     return {"health": h, "previous": prev, "history": hist, "config": asdict(S().config.market)}
 
 
-class StopRequest(BaseModel):
-    stop: float
-
-
-@router.get("/positions")
-def positions_list():
-    """Positions the guard follows (synced from Kite holdings after the evening scan, or Run guard now)."""
-    from backend.alerts import guard
-    pos = guard.positions()
-    syms = [p["symbol"] for p in pos]
-    results, news, signals = _results_for(syms), _news_for(syms), hd.signals(syms, S().config.alerts)
-    live = {}                                         # market hours: live price and guard state
-    from backend.ingest.indices import market_status
-    if pos and S().token_valid() and market_status(S().live.clock()) == "open":
-        try:
-            live = {p["symbol"]: p["live"] for p in S().live.snapshot(live=True)["positions"]}
-        except Exception as exc:
-            logger.info("Live positions: %s", exc)
-    # `flags` stays the guard's alerts-sent record; red flags / fund moves go under `signals`
-    return {"positions": [dict(p, results=results.get(p["symbol"]), news=news.get(p["symbol"]),
-                               signals=signals.get(p["symbol"]), live=live.get(p["symbol"])) for p in pos]}
-
-
 @router.get("/today")
 def today_board():
     """The Today page: positions (live guard state), plan and near-pivot names with the entry checklist, market
@@ -785,13 +757,6 @@ def breakout_run():
 
     threading.Thread(target=go, name="breakout-run", daemon=True).start()
     return {"status": "started"}
-
-
-@router.get("/breakout/scan")
-def breakout_scan():
-    """The latest evening scan: market filter, breakout buys, Kite holdings HOLD / SELL at open."""
-    from backend.engine import trend_breakout as tb
-    return tb.saved_scan() or {}
 
 
 @router.get("/stock/{symbol}/everywhere")
@@ -1004,31 +969,12 @@ def options_capital(req: OptionsCapital):
         raise HTTPException(422, str(exc))
 
 
-@router.get("/options/days")
-def options_days(limit: int = Query(30, le=1000)):
-    from backend.options import book as obook
-    return {"rows": obook.days(limit)}
-
-
-@router.get("/options/trades")
-def options_trades(limit: int = Query(100, le=1000)):
-    from backend.options import book as obook
-    return {"rows": obook.trades(limit)}
-
-
 @router.get("/options/asif")
 def options_asif(days: int = Query(60, ge=1, le=1000)):
     """Report as if · exit rules: the closed spreads of the last `days` days replayed on their days' chain snapshots
     under the saved rule, 2× only, 2× + VWAP and 1.5× only (paper; VWAP exits kept at their real time, never invented)."""
     from backend.options import asif
     return asif.report(S().config, days)
-
-
-@router.get("/options/chain")
-def options_chain():
-    """Today's option chain block (else the last snapshot read back)."""
-    from backend.options import book as obook
-    return obook.chain_view()
 
 
 # --- 🤖 the local AI (infrastructure: switches, server, models, queue, test) -----------------------------------------
@@ -1121,15 +1067,6 @@ def ai_notes(symbol: Optional[str] = None, kind: Optional[str] = None, severity:
     """🤖 The AI's filing / deal notes, newest first: {rows, total}; filters symbol / kind (filing | deal) / severity."""
     from backend.ai import notes
     return notes.list_notes(symbol, kind, severity, limit, offset)
-
-
-@router.get("/ai/notes/{note_id}")
-def ai_note(note_id: int):
-    from backend.ai import notes
-    n = notes.get_note(note_id)
-    if not n:
-        raise HTTPException(404, "no such note")
-    return n
 
 
 @router.post("/ai/rerun")
@@ -1251,15 +1188,6 @@ def ai_suggestions_scorecard(month: Optional[str] = None):
     return suggest.scorecard(month, S().config)
 
 
-@router.post("/ai/suggestions/run")
-def ai_suggestions_run():
-    """🤖 Queue tonight's suggestion job now (the guard decides whether it runs); 409 while one is queued or running."""
-    from backend.ai import suggest
-    if suggest.running():
-        raise HTTPException(409, "the suggestion job is running")
-    return suggest.enqueue_tonight(S().config)
-
-
 @router.post("/ai/suggestions/mute")
 def ai_suggestions_mute(req: SuggMute):
     """🤖 Mute (or unmute) one kind: it is never born while muted. {muted: [kinds]}; 400 on an unknown kind."""
@@ -1311,26 +1239,6 @@ def ai_suggestion_later(sid: int):
         raise HTTPException(409, str(exc))
 
 
-@router.get("/ai/suggestions/{sid}")
-def ai_suggestion(sid: int):
-    from backend.ai import suggest
-    s = suggest.get(sid)
-    if not s:
-        raise HTTPException(404, "no such suggestion")
-    return s
-
-
-# 🤖 why
-
-@router.post("/ai/why/run")
-def ai_why_run():
-    """🤖 Queue tonight's "why" lines now (the guard decides whether they run); 409 while the job is queued or running."""
-    from backend.ai import why
-    if why.running():
-        raise HTTPException(409, "the why job is running")
-    return why.enqueue_tonight(S().config)
-
-
 @router.post("/ai/testset/run")
 def ai_testset_run():
     """🤖 Run the 30-filing test set on the night model in the background; 409 while a run is going."""
@@ -1339,14 +1247,6 @@ def ai_testset_run():
         return quality.start(S().config)
     except quality.TestsetRunning as exc:
         raise HTTPException(409, str(exc))
-
-
-@router.get("/corp-actions")
-def corp_actions_list():
-    """Splits / bonuses found in the daily candles (prices before each are adjusted everywhere)."""
-    from backend.ingest import corp_actions
-    syms = {s["instrument_token"]: s["symbol"] for s in uni.resolve_universe(S().config.ingest)["stocks"]}
-    return {"actions": corp_actions.listing(syms)}
 
 
 @router.get("/follow")
@@ -1813,16 +1713,6 @@ def paper_reset():
     from backend.engine import paper
     paper.reset()
     return {"status": "ok"}
-
-
-@router.put("/positions/{symbol}")
-def positions_set_stop(symbol: str, req: StopRequest):
-    from backend.alerts import guard
-    if req.stop <= 0:
-        raise HTTPException(422, "stop must be positive")
-    if not guard.set_stop(symbol, req.stop):
-        raise HTTPException(404, f"Not following {symbol}")
-    return {"symbol": symbol, "stop": req.stop}
 
 
 @router.get("/plan")
@@ -2474,18 +2364,6 @@ def tips_ai_weekly_write(req: Optional[TipsWeeklyNow] = None):
         return ai4.weekly_now(st.config, mon)
     except ValueError as exc:
         raise HTTPException(429, str(exc))
-
-
-@router.get("/tips/feed")
-def tips_feed(kind: Optional[str] = None, limit: int = Query(50, ge=1, le=1000), channel: Optional[str] = None):
-    from backend.tips import track as tt
-    return {"rows": tt.feed_rows(kind, limit, channel)}
-
-
-@router.get("/tips/record")
-def tips_record(days: int = Query(30, ge=1, le=3650), channel: Optional[str] = None):
-    from backend.tips import track as tt
-    return tt.record(days, channel)
 
 
 @router.put("/tips/settings")

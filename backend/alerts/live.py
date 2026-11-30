@@ -29,7 +29,6 @@ from backend.logging_config.logger import setup_logger
 logger = setup_logger("live")
 
 SESSION_OPEN = time(9, 15)
-CHECKS = ("zone", "vwap", "volume", "leader", "range")
 
 
 # --- entry checklist -----------------------------------------------------------------

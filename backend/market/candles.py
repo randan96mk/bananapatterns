@@ -17,7 +17,6 @@ from backend.database.models import get_db
 
 INDICES = ("NIFTY", "BANKNIFTY", "SENSEX")
 TOKENS = {"NIFTY": 256265, "BANKNIFTY": 260105, "SENSEX": 265}          # Kite instrument tokens of the three indices
-QUOTE_KEYS = {"NIFTY": "NSE:NIFTY 50", "BANKNIFTY": "NSE:NIFTY BANK", "SENSEX": "BSE:SENSEX"}
 VIX_KEY = "NSE:INDIA VIX"
 LOGIN_TEXT = "candles need the Kite login"
 SOURCE = "kite_minute"

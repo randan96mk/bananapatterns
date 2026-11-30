@@ -130,8 +130,8 @@ def test_routes_and_stream(api, monkeypatch):
     assert tc.get("/api/options").json()["capital"] == 400000.0 and tc.get("/api/config/options").json()["capital"] == 400000.0
     h = tc.post("/api/options/hold").json()
     assert h["hold"] and tc.get("/api/options").json()["guards"]["hold"] is True
-    assert tc.get("/api/options/days?limit=5").json() == {"rows": []} and tc.get("/api/options/trades").json() == {"rows": []}
-    assert tc.get("/api/options/chain").json()["strikes"] == []
+    assert book.days(5) == [] and book.trades() == []
+    assert book.chain_view()["strikes"] == []
     # a traded day, then the routes read it back
     from backend.api import routes
     cfg = routes.S().config
@@ -142,8 +142,8 @@ def test_routes_and_stream(api, monkeypatch):
     d = tc.get("/api/options").json()
     assert d["started"] and d["days"][0]["result"] == "target" and d["trades"][0]["why"] == "target" and d["curve"]["dates"] == [DAY.isoformat()]
     assert d["today"]["timeline"] == [] or d["today"]["date"] != DAY.isoformat()                     # the summary is for the real today
-    assert tc.get("/api/options/days").json()["rows"][0]["strikes"] == "24,800 PE / 24,550 PE" and len(tc.get("/api/options/trades").json()["rows"]) == 1
-    c = tc.get("/api/options/chain").json()
+    assert book.days()[0]["strikes"] == "24,800 PE / 24,550 PE" and len(book.trades()) == 1
+    c = book.chain_view()
     assert c["kind"] == "close" and len(c["strikes"]) == 25 and c["walls"]["support"] and c["pcr"] > 1
     text = tc.get("/api/stream?topics=options,schedule&once=1").text
     assert "event: options\n" in text and "event: schedule\n" in text

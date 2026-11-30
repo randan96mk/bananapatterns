@@ -222,9 +222,7 @@ def test_why_switch_off_and_enqueue_dedupe(ollama, cfg):
     seed_books()
     job = why.enqueue_tonight(cfg, NIGHT)
     assert job["key"] == f"why:{DAY}" and job["dedup"] is False and why.enqueue_tonight(cfg, NIGHT)["dedup"] is True
-    assert why.running()
     q.wait(job["id"], 10)
-    assert not why.running()
 
 
 def test_evening_message_without_the_switch_still_writes_rows(ollama, cfg):
@@ -261,9 +259,9 @@ def test_evening_message_text():
                                 "<i>written from the trade rows, the day's bars and the filings · no action taken</i>"]
 
 
-# --- the hook and the route --------------------------------------------------------------------------------------------------------------------------
+# --- the hook --------------------------------------------------------------------------------------------------------------------------------------
 
-def test_run_eod_hook_and_the_route(monkeypatch, ollama, cfg, fake_kite, make_client):
+def test_run_eod_hook(monkeypatch, ollama, cfg):
     from backend.alerts.jobs import Scheduler
     from tests.test_login import LoginState
     st = LoginState()
@@ -273,28 +271,6 @@ def test_run_eod_hook_and_the_route(monkeypatch, ollama, cfg, fake_kite, make_cl
     monkeypatch.setattr(notes, "enqueue_tonight", lambda c, now, notifier=None: {"queued": 0})
     monkeypatch.setattr(why, "enqueue_tonight", lambda c, now, notifier=None: (_ for _ in ()).throw(RuntimeError("boom")))
     assert sch.run_eod(NIGHT)["ai_why"]["status"] == "failed"                                     # never breaks the evening job
-    monkeypatch.undo()
-    monkeypatch.setenv("BP_NO_STATIC", "1")
-    monkeypatch.setenv("BP_NO_SCHEDULER", "1")
-    monkeypatch.delenv("TELEGRAM_BOT_TOKEN", raising=False)
-    monkeypatch.setenv("KITE_API_KEY", "key123")
-    monkeypatch.setenv("KITE_API_SECRET", "sec")
-    from fastapi.testclient import TestClient
-    from backend import main
-    kc = make_client(fake_kite, history_years=1)
-    kc.config.access_token = ""
-    monkeypatch.setattr(main, "KiteClient", lambda kc_, ic: kc)
-    with TestClient(main.app) as tc:
-        with get_db() as conn:
-            conn.execute("INSERT INTO ai_jobs (created, kind, key, status) VALUES (?, 'night', 'why:x', 'queued')", (now_ist(),))
-        assert tc.post("/api/ai/why/run").status_code == 409
-        with get_db() as conn:
-            conn.execute("UPDATE ai_jobs SET status = 'skipped'")
-        job = tc.post("/api/ai/why/run").json()
-        assert job["key"].startswith("why:") and job["dedup"] is False
-        q.wait(job["id"], 10)
-        assert tc.get("/api/ai/notes?kind=why").json() == {"rows": [], "total": 0}
-        assert tc.get("/api/ai").json()["settings"]["why"] is True
 
 
 # --- one entry per stock across books ----------------------------------------------------------------------------------------------------------

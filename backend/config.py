@@ -330,7 +330,6 @@ class BreakoutConfig:
     regime: bool = True                    # market filter on: new buys only while NIFTY 50 allows them (see regime_mode)
     slippage_pct: float = 0.10             # each fill
     stress_slippage_pct: float = 0.25
-    sell_pct: float = 8.0                  # evening scan: a holding this far under its average price is a sell
     late_at: float = 100.0                 # E+ late trailing stop: active once the best close is late_at % over the
     late_pct: float = 25.0                 # entry; stop = best close x (1 - late_pct %), only ever raised (0 = off)
     regime_mode: str = "half"              # market filter: half (E+: 10 slots over the 200-day SMA, 5 over the 50-day,
@@ -778,7 +777,6 @@ def check_real(sec: "RealConfig") -> None:
 CRYPTO_PATTERNS = ("hammer", "bullish_engulfing", "piercing_line", "morning_star", "bullish_harami", "dragonfly_doji",
                    "tweezer_bottom", "inverted_hammer", "shooting_star", "bearish_engulfing", "dark_cloud_cover",
                    "evening_star", "bearish_harami", "gravestone_doji", "tweezer_top", "hanging_man")
-CRYPTO_CONFIRM = ("bullish_harami", "bearish_harami", "inverted_hammer", "hanging_man", "dragonfly_doji", "gravestone_doji")
 CRYPTO_TFS = ("1m", "5m", "15m", "1h")
 CRYPTO_SCORE_AFTER = (30, 60, 120)
 CRYPTO_MIN_GRADES = ("all", "C", "B", "A")

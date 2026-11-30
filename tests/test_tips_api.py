@@ -49,8 +49,9 @@ def test_summary_and_hint_keys(api):
     rows = api.get("/api/tips/hints", params={"status": "new,waiting", "days": 3650}).json()["rows"]
     assert [r["id"] for r in rows] == [1]
     assert api.get("/api/tips/hints/1").json()["posts"][0]["kind"] == "hint"
-    assert api.get("/api/tips/feed", params={"kind": "hint"}).json()["rows"][0]["label"] == "hint #1"
-    assert "totals" in api.get("/api/tips/record", params={"days": 7}).json()
+    from backend.tips import track as tt
+    assert tt.feed_rows("hint")[0]["label"] == "hint #1"
+    assert "totals" in tt.record(7)
 
 
 def test_actions_and_refusals(api):

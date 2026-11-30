@@ -507,11 +507,6 @@ def _check(gs: list[dict]) -> None:
         raise TipsError(409, bad["text"])
 
 
-def _client_ok(client) -> None:
-    if client is None or not getattr(client, "has_token", False):
-        raise TipsError(409, "Kite is not logged in")
-
-
 # --- placing -------------------------------------------------------------------------------------------------------------
 
 import contextvars as _cv

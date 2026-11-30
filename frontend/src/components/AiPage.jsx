@@ -2,7 +2,7 @@ import React, { useEffect, useState } from 'react';
 import * as api from '../services/api';
 import { stamp, ampm, clock } from '../timefmt';
 import { useLive } from '../services/live';
-import { inr, signed, cls } from '../fmt';
+import { signed, cls } from '../fmt';
 import { Head, Chip, Switch, Tag, AiTag, Panel, FixedTable, Act, Cards, Card, Seg, Bar } from './ui2';
 import { useNarrow, useIsPhone } from '../useMedia';
 import { AiViewRecord } from './AiView';

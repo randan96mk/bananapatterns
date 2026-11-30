@@ -1058,9 +1058,8 @@ market filter: "N of 14 pass"), tonight's scan, and every trade (gross, costs, n
 stored candles (a few minutes: 30 simulations with the robustness block) and refreshes the scan. Missing history comes
 from the normal daily backfill (`ingest.history_years` 8). The run is stored in `breakout_runs`.
 
-**Evening scan** (the evening job, after the sync; read-only `kite.holdings()`): the market filter state, the day's
-breakout buys ranked (close, stop, stop %, quantity at capital / 10, value, ₹ at risk) and each Kite holding: **HOLD**,
-or **SELL at open** on a close under SMA50 or `sell_pct` (8%) under its average price. In the summary alert style it
+**Evening scan** (the evening job, after the sync; Kite holdings are never read): the market filter state and the
+day's breakout buys ranked (close, stop, stop %, quantity at capital / 10, value, ₹ at risk). In the summary alert style it
 is a "📈 Trend Breakout" section of the 7 PM evening report; otherwise its own silent message. Every line says
 "signals only, no orders".
 
@@ -1313,8 +1312,8 @@ with its legs, value, pnl, stops, `near_stop`, footer), bias: {state, at, score,
 {strikes: [{strike, ce, pe}], walls, pcr, score, line, oi_chg, iv, baseline}, rules, days, trades, alerts, deposits, curve,
 contracts}`; opening the page starts the book), `PUT /api/options/settings {paper, enabled}` (real → 400),
 `POST /api/options/kill?on=`, `POST /api/options/close` (close the open spread now; the page confirms),
-`POST /api/options/hold`, `POST /api/options/capital`, `GET /api/options/days?limit=`, `GET /api/options/trades`,
-`GET /api/options/chain`. Stream topic `options`.
+`POST /api/options/hold`, `POST /api/options/capital` (the days, trades and chain are in `GET /api/options`).
+Stream topic `options`.
 
 **Page** (per the approved mock): Switches (Paper, Enabled, Kill; Real disabled with its note) / Today timeline / Guards /
 Margin · risk panels; six cards (capital, equity, today, win rate, days, charges); the Open spread table (legs) with its
@@ -1569,8 +1568,7 @@ is read, which numbers may be quoted, the severity shown and what is pushed; the
   best, running, progress}` and `queue.tonight: [{kind, label, n, queued, est_s}]` (the estimate from the average ms of
   that kind's done jobs, 12 s by default) with `queue.night_allowed` / `queue.night_note` (the guard's verdict for night
   work right now); `GET /api/ai/notes?symbol=&kind=&severity=&limit=&offset=` → `{rows, total}` newest first (a row is the
-  table row flattened with its data JSON, plus `url`, `source_at`, `alerted`); `GET /api/ai/notes/{id}` (404 when
-  missing); `POST /api/ai/notes/run` (queue tonight's notes now; 409 while note jobs are queued or running);
+  table row flattened with its data JSON, plus `url`, `source_at`, `alerted`); `POST /api/ai/notes/run` (queue tonight's notes now; 409 while note jobs are queued or running);
   `POST /api/ai/testset/run`. Stream topic `ai` carries it all.
 
 | Key | Default | Meaning |
@@ -1619,7 +1617,6 @@ the page's own button calls (never HTTP, never an order, a setting, a switch or 
 - **Decisions**: `POST /api/ai/suggestions/{id}/accept` (the row goes to accepted first, so the action can never run twice;
   then the action runs; 404 missing, 409 already decided or expired, 400 when the action itself was refused — the row
   stays accepted with `result.error`), `…/dismiss {reason}`, `…/later` (expires_at + 4 h, once; 409 the second time),
-  `GET /api/ai/suggestions/{id}`, `POST /api/ai/suggestions/run` (queue the job now; 409 while it runs),
   `POST /api/ai/suggestions/mute {kind, muted}`. **Every scheduler tick** expires the open rows past `expires_at` (no tap).
 - **Outcomes** (code, nightly, 5 sessions after `day`): `pct_move` = close(day + 5 sessions) / close(day) − 1; `helped`:
   skip / exit / flag when the stock fell ≥ 1%, `hold_options` when NIFTY's range on the target day was > 1.5%,
@@ -1654,7 +1651,7 @@ the page's own button calls (never HTTP, never an order, a setting, a switch or 
   `source_key multi:<SYMBOL>:<day>`, `book` the first book's, `data.trades` / `data.keys` / `data.books` the books'
   trades; `attach()` finds the line for every trade row through `data.keys`. The evening message lists the stock once:
   "💰📝 LAURUSLABS · stop hit · Real −₹1,702 · Paper −₹1,751" then the one cause line. Options spreads stay apart.
-  `POST /api/ai/why/run` queues the job now (409 while it runs); the lines are in `GET /api/ai/notes?kind=why`.
+  The evening job queues it; the lines are in `GET /api/ai/notes?kind=why`.
 
 **Settings** (`ai.*`):
 
@@ -2291,7 +2288,7 @@ never averages, never re-enters after a stop, and stops for the day at the loss 
   `tips.kite.ip`), never on a request; also `public_ip` in `GET /api/tips/kite`, with `dry`, `market_open` and `test`
   (the last connection test). `POST /api/tips/kite/dry/clear` clears the dry run.
 
-**The record** (`GET /api/tips/record`): every hint with quotes, taken or not: entry reached, the first of T1 / stop /
+**The record** (`record` in `GET /api/tips`): every hint with quotes, taken or not: entry reached, the first of T1 / stop /
 time / expiry, minutes to it, best / worst move, P&L per lot at the plan, R (risk = entry to the premium stop); per
 channel by instrument (index options buy / sell, stock options, CRUDE, …) and by posting hour; untracked hints counted
 with the reason; your takes' book P&L vs "took every hint"; how often your skips were right.
@@ -2301,8 +2298,7 @@ last_post_at, lag_ms, via, since, channels}, channels, cards {open, book, channe
 book {positions, trades, curve, equity, capital, …}, settings, quotes_at, any_open, at`) · `GET /api/tips/hints?status=&days=&channel=`
 · `GET /api/tips/hints/{id}` (+ quotes, posts) · `POST /api/tips/hints/{id}/take {lots?|rupees?, half?}` · `…/skip` ·
 `…/exit` · `…/trail {to}` · `…/pause` · `…/resume` (404 no hint · 409 taken / over / not trackable / nothing open · 400
-no plan / bad size / stop on the wrong side) · `GET /api/tips/feed?kind=&limit=` · `GET /api/tips/record?days=&channel=`
-· `PUT /api/tips/settings` (TipsConfig keys; 422) · `POST /api/tips/import` (multipart HTML export) ·
+no plan / bad size / stop on the wrong side) · `PUT /api/tips/settings` (TipsConfig keys; 422) · `POST /api/tips/import` (multipart HTML export) ·
 `POST /api/tips/test-post {text}` (a dry sort + decode + plan for the "try a post" box; nothing saved) ·
 `POST /api/tips/login`, `POST /api/tips/login/code`. Stream topic `tips` (5 s while a hint is open or waiting, else
 60 s). Health rows `tips_reader`, `tips_quotes`.
@@ -2810,15 +2806,13 @@ Interactive docs: http://localhost:8000/docs
 | POST | `/api/universe/refresh` | download Nifty 500 + Kite instruments; returns mapping summary |
 | GET | `/api/universe` | latest snapshot with per-symbol coverage, last close, change %, last error |
 | GET | `/api/stock/{symbol}/candles?limit=750` | daily candles (stocks or indices, e.g. `NIFTY 500`) |
-| GET | `/api/screens` | available screens (`vcp`, `flag`, `bases`) |
 | GET | `/api/screens/{screen}/summary` | as-of date, counts per stage, number of changes, stale flag |
 | GET | `/api/screens/{screen}/sparks?stage=&bars=120` | last N candles + 50-day line per stock in a stage (grid view) |
 | GET | `/api/screens/{screen}/results?stage=` | stocks in `forming`, `fresh`, `fresh_low_volume`, `climbing` or `played_out` |
 | POST | `/api/screens/scan` | rescan now (409 while a candle sync runs; the sync scans when it finishes) |
 | GET | `/api/market/health?days=60` | latest market status + signals, the previous day, daily history, thresholds |
-| GET | `/api/positions` · PUT `/api/positions/{symbol}` `{stop}` | positions the guard follows (with `live` price and guard state while the market is open); change a stop |
 | GET | `/api/today` · `/api/today/sparks` | the Today page: market strip, live positions, plan and near-pivot names with the entry checklist; today's 5-minute closes |
-| GET | `/api/breakout` · `/api/breakout/trades?scenario=normal\|stress&limit=&offset=` · `/api/breakout/scan` · POST `/api/breakout/run` | Trend Breakout: the latest run (splits, years, robustness, curves), its trades, the evening scan; re-run |
+| GET | `/api/breakout` · `/api/breakout/trades?scenario=normal\|stress&limit=&offset=` · POST `/api/breakout/run` | Trend Breakout: the latest run (splits, years, robustness, curves, the evening scan), its trades; re-run |
 | GET | `/api/plan` | the newest saved plan (ranked setups) |
 | GET | `/api/changes?screen=vcp` | what changed since the last close for a screen (`bases` default) |
 | GET | `/api/alerts/status` | bot token set?, chat ID, ready, today's trading status, upcoming holidays |
@@ -2944,7 +2938,7 @@ The same pipeline without the UI (log in via the dashboard first, or store a tok
 | `alert_style` | summary | summary: the evening's alerts in one 7 PM report (charts on tap); every: each alert its own message |
 | `a_min_rs` / `a_min_trend` / `a_top_industry_frac` | 85 / 7 / 0.33 | what makes an A setup |
 | `market_line` / `market_sizing` | true / true | market line on alerts; size by market status |
-| `breakout.*`: `test_years` / `warmup_years` / `warmup_sessions` / `capital` / `max_pos` / `top` / `min_price` / `vol_mult` / `stop_pct` / `atr_mult` / `hi_window` / `exit_sma` / `regime` / `slippage_pct` / `stress_slippage_pct` / `sell_pct` | 6 / 1.2 / 260 / 3,00,000 / 10 / 200 / 100 / 1.5 / 8 / 2 / 20 / 50 / on / 0.10 / 0.25 / 8 | Trend Breakout backtest and evening scan |
+| `breakout.*`: `test_years` / `warmup_years` / `warmup_sessions` / `capital` / `max_pos` / `top` / `min_price` / `vol_mult` / `stop_pct` / `atr_mult` / `hi_window` / `exit_sma` / `regime` / `slippage_pct` / `stress_slippage_pct` | 6 / 1.2 / 260 / 3,00,000 / 10 / 200 / 100 / 1.5 / 8 / 2 / 20 / 50 / on / 0.10 / 0.25 | Trend Breakout backtest and evening scan |
 | `top_setups` / `top_setups_time` / `plan_top_n` | true / 19:00 / 5 | ranked setups after the evening scan |
 | `morning_plan` / `morning_plan_time` · `gap_check` / `gap_check_time` | true / 08:50 · true / 09:10 | morning plan and opening check |
 | `day_summary` / `day_summary_time` | true / 15:40 | 🌙 one close-of-day Telegram message across the books |

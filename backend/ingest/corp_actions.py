@@ -45,9 +45,3 @@ def refresh(tokens: list[int]) -> int:
             n += len(acts)
     return n
 
-
-def listing(symbols: dict) -> list[dict]:
-    """Every action on file, newest first: [{symbol, date, ratio}] (symbols: token -> symbol)."""
-    with get_db() as conn:
-        rows = conn.execute("SELECT instrument_token, date, ratio FROM corp_actions ORDER BY date DESC").fetchall()
-    return [{"symbol": symbols.get(r[0], str(r[0])), "date": r[1], "ratio": r[2]} for r in rows]

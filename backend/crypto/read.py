@@ -9,7 +9,6 @@
 The verdict word (supports the long / short · against · mixed) is set by code, from the EMA side and the volume.
 Everything lands in crypto_signals.ai_json."""
 
-import json
 import re
 import time as _time
 from datetime import datetime
@@ -95,16 +94,6 @@ def _set(sid: int, **kw) -> dict:
     return aj
 
 
-def model_read(config, sid: int, candles: list[dict]) -> Optional[dict]:
-    """The candle model on the BTC candles (touch levels = the stop and 1R), stored in shadow (fc_json + ai_json.model):
-    backend/crypto/forecast.signal_read. None (off / down / slow: nothing else changes)."""
-    from backend.crypto import forecast
-    fc = forecast.signal_read(config, sid, candles)
-    if not fc:
-        return None
-    return {"p_up": fc["p_up"], "stop_first": fc["touch_stop"], "r1_first": fc["touch_r1"], "ms": fc.get("ms"), "at": fc["at"], "show": "shadow"}
-
-
 def _generate(config, src: str) -> tuple[str, str]:
     if GENERATE is not None:
         return GENERATE(SYSTEM, src), "fake"
@@ -174,7 +163,3 @@ def wait_line(sid: int, timeout: float) -> Optional[str]:
         if aj.get("state") in ("empty", "off") or _time.monotonic() >= end:
             return None
         _time.sleep(0.05)
-
-
-def json_of(r: dict) -> str:
-    return json.dumps(r.get("ai_json") or {})

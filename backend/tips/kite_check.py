@@ -460,7 +460,6 @@ FU_SYSTEM = ("You read one follow-up post from a Telegram trading channel about 
              "with what a trading app did. Reply with ONE line, plain text, no markdown: 'reads as: <book now | book part | "
              "move stop to N | exit | trail | nothing>' then ' · ' then 'agrees' or 'differs: <why in at most 20 words>'. "
              "Use only figures that appear in the input. A note that is conditional on the lots held applies to the lots given.")
-READS = ("book now", "book part", "move stop to", "exit", "trail", "nothing")
 _FU_RE = re.compile(r"reads\s*as\s*:?\s*(book now|book part|move stop to\s*\d[\d,]*(?:\.\d+)?|exit|trail|nothing)\b(.*)", re.I)
 
 

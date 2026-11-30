@@ -153,7 +153,8 @@ def test_api_results_on_rows_positions_and_events(monkeypatch):
         row = tc.get("/api/screens/bases/results?stage=forming").json()["rows"][0]
         assert row["results"]["sessions"] == 3 and row["results"]["warn"] is True
         assert row["results"]["label"].endswith("(in 3 sessions)")
-        assert tc.get("/api/positions").json()["positions"][0]["results"]["sessions"] == 3
+        from backend.api import routes
+        assert routes._results_for(["CUPX"])["CUPX"]["sessions"] == 3
         assert tc.get("/api/events?symbol=cupx").json()["events"][0]["kind"] == "results"
         st = tc.get("/api/events").json()
         assert st["upcoming_results"] == 1 and st["last_fetch"]

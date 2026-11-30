@@ -29,9 +29,7 @@ def test_sync_matches_setup_stop_and_drops_sold():
     assert pos["NOSETUP"]["stop"] == 184.0 and pos["NOSETUP"]["stop_source"].startswith("average")
     r = guard.sync({"NEAR": {"qty": 20, "avg": 151.0}}, VcpConfig())
     assert r == {"added": [], "closed": ["NOSETUP"]}
-    assert guard.positions()[0]["qty"] == 20 and guard.set_stop("NEAR", 140.0)
-    assert guard.positions()[0]["stop"] == 140.0 and guard.positions()[0]["stop_source"] == "manual"
-    assert not guard.set_stop("NOPE", 1.0)
+    assert guard.positions()[0]["qty"] == 20
 
 
 def series(closes, start=date(2026, 6, 1)):
@@ -77,30 +75,11 @@ def test_run_alerts_once_and_stop_daily():
     assert "Your positions" in texts[-1] and "+26.0%" in texts[-1]
     guard.run("2026-08-22", {"X": 7}, AlertsConfig(), n)                   # profit / extended: once per position
     assert sum("Profit zone" in h for _, h in fake.sent) == 1
-    guard.set_stop("X", 130.0)
+    with get_db() as conn:                                                  # the stop raised over the price
+        conn.execute("UPDATE guard_positions SET stop = 130.0 WHERE symbol = 'X'")
     guard.run("2026-08-23", {"X": 7}, AlertsConfig(), n)
     guard.run("2026-08-24", {"X": 7}, AlertsConfig(), n)
     assert sum("below your stop" in h for _, h in fake.sent) == 2           # the stop repeats each day
-
-
-def test_positions_api(monkeypatch):
-    from fastapi.testclient import TestClient
-    monkeypatch.setenv("BP_NO_STATIC", "1")
-    monkeypatch.setenv("BP_NO_SCHEDULER", "1")
-    guard.sync({"X": {"qty": 1, "avg": 10.0}, "Y": {"qty": 2, "avg": 20.0}}, VcpConfig())
-    from backend.database.models import get_db, now_ist
-    with get_db() as conn:                                  # a promoter sale: a red flag on Y only
-        conn.execute("INSERT INTO deals (date, symbol, client, side, qty, price, source, pct, promoter, fetched_at) "
-                     "VALUES (?, 'Y', 'Promoter', 'SELL', 1, 1, 'sast', 2.0, 1, 'x')", (now_ist()[:10],))
-    from backend import main
-    with TestClient(main.app) as tc:
-        pos = {p["symbol"]: p for p in tc.get("/api/positions").json()["positions"]}
-        assert set(pos) == {"X", "Y"}
-        assert pos["X"]["flags"] == {} and pos["X"]["signals"] is None      # the guard's record is never replaced
-        assert pos["Y"]["flags"] == {} and pos["Y"]["signals"]["red"]
-        assert tc.put("/api/positions/X", json={"stop": 9.5}).json() == {"symbol": "X", "stop": 9.5}
-        assert tc.put("/api/positions/X", json={"stop": -1}).status_code == 422
-        assert tc.put("/api/positions/NOPE", json={"stop": 1}).status_code == 404
 
 
 def test_start_up_removes_positions_that_came_from_kite():

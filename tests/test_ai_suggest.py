@@ -433,7 +433,7 @@ def test_routes(api):
     assert r["open"] == 2 and [x["id"] for x in r["rows"]] == [ex, sk] and set(r["rows"][0]) >= {"id", "kind", "symbol", "title", "why", "evidence", "action",
                                                                                                 "confidence", "expires_at", "status", "outcome", "icon"}
     assert tc.get("/api/ai/suggestions?status=weird").status_code == 400 and tc.get("/api/ai/suggestions?kind=exit").json()["rows"][0]["id"] == ex
-    assert tc.get(f"/api/ai/suggestions/{sk}").json()["symbol"] == "PLAN1" and tc.get("/api/ai/suggestions/99").status_code == 404
+    assert suggest.get(sk)["symbol"] == "PLAN1" and suggest.get(99) is None
     assert tc.post("/api/ai/suggestions/99/accept").status_code == 404
     a = tc.post(f"/api/ai/suggestions/{sk}/accept").json()
     assert a["status"] == "accepted" and a["action_result"]["ran"] is True and set(real._skips(real._state(), now_ist()[:10])) == {"PLAN1"}
@@ -451,12 +451,7 @@ def test_routes(api):
     assert r.status_code == 200 and tc.get("/api/ai").json()["settings"]["suggest_muted"] == "exit"
     s = tc.get("/api/ai").json()["settings"]
     assert s["max_suggestions_open"] == 3 and s["why"] is False and tc.put("/api/ai/settings", json={"max_suggestions_open": 99}).status_code == 400
-    with get_db() as conn:
-        conn.execute("INSERT INTO ai_jobs (created, kind, key, status) VALUES (?, 'night', 'suggest:x', 'running')", (now_ist(),))
-    assert tc.post("/api/ai/suggestions/run").status_code == 409
-    with get_db() as conn:
-        conn.execute("UPDATE ai_jobs SET status = 'done'")
-    job = tc.post("/api/ai/suggestions/run").json()
+    job = suggest.enqueue_tonight(AppConfig())
     assert job["key"] == f"suggest:{notes.night_day(datetime.now(IST), AppConfig())}" and job["dedup"] is False   # AI off on the app's config: the guard skips it
     q.wait(job["id"], 10)
 

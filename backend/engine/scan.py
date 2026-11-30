@@ -22,8 +22,6 @@ from backend.logging_config.logger import setup_logger
 
 logger = setup_logger("scan")
 
-LISTED = set(CARD_STAGES) | {"fresh_low_volume"}
-
 
 def _rs(v) -> str:
     return f"₹{v:,.2f}"

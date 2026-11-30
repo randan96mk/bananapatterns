@@ -36,7 +36,6 @@ WHY_MAX = 180
 KINDS = ("skip", "exit", "flag", "hold_options")
 ICON = {"skip": "⏸", "exit": "🚪", "flag": "🚩", "hold_options": "🧩"}
 LABEL = {"skip": "skip", "exit": "exit", "flag": "flag", "hold_options": "hold options"}
-CONFIDENCES = ("low", "medium", "high")
 REASONS = ("wrong", "knew", "later", "none")
 STATUSES = ("open", "accepted", "dismissed", "expired")
 TWO_STEP = ("exit", "hold_options")              # Telegram: `accept N` answers with the confirm text, `yes N` within 10 min runs it
@@ -473,12 +472,6 @@ def run_night(config: AppConfig, now: Optional[datetime] = None, notifier=None) 
 def _scorecard_sent(month: str) -> bool:
     with get_db() as conn:
         return conn.execute("SELECT 1 FROM sent_alerts WHERE key = ?", (f"{month}|ai-scorecard",)).fetchone() is not None
-
-
-def running() -> bool:
-    with get_db() as conn:
-        return conn.execute("SELECT 1 FROM ai_jobs WHERE kind = 'night' AND key LIKE ? AND status IN ('queued', 'running') LIMIT 1",
-                            (KEY_PREFIX + "%",)).fetchone() is not None
 
 
 def enqueue_tonight(config: AppConfig, now: Optional[datetime] = None, notifier=None) -> dict:

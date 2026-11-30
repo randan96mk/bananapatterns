@@ -372,12 +372,6 @@ def _trade_day(now: datetime, config: AppConfig) -> str:
     return notes.night_day(now, config)
 
 
-def running() -> bool:
-    with get_db() as conn:
-        return conn.execute("SELECT 1 FROM ai_jobs WHERE kind = 'night' AND key LIKE ? AND status IN ('queued', 'running') LIMIT 1",
-                            (KEY_PREFIX + "%",)).fetchone() is not None
-
-
 def enqueue_tonight(config: AppConfig, now: Optional[datetime] = None, notifier=None) -> dict:
     """One night job "why:<day>" through the queue (after the notes: FIFO); {id, dedup, key}. Off (`ai.why` False):
     {status: off}."""
@@ -420,9 +414,3 @@ def attach(rows: list, book: str) -> list:
     except Exception:
         logger.exception("why attach failed")
     return rows
-
-
-def today_lines(day: str) -> list[dict]:
-    with get_db() as conn:
-        rows = conn.execute("SELECT * FROM ai_notes WHERE kind = 'why' AND day = ? ORDER BY id", (day,)).fetchall()
-    return [notes._row(r) for r in rows]

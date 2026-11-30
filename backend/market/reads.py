@@ -613,15 +613,6 @@ def group_of(r: dict) -> tuple[str, str, int]:
     return name, r.get("interval") or "1m", int(r["horizon"])
 
 
-def group_label(name: str, interval: str, horizon: int) -> str:
-    """'NIFTY · 30 min', 'Real · daily · 3 d', 'Real · 9:20 AM'."""
-    if name == REAL_DAILY:
-        return f"{name} · {horizon} d"
-    if name == REAL_920:
-        return name
-    return f"{name} · {horizon} min"
-
-
 def scorecard(where: str = "1", args: tuple = ()) -> list[dict]:
     """Per (index | option premium, interval, horizon): {name, horizon, reads (stored), scored, direction_pct, touch_pct,
     touch_n, avg_conf (mean of max(p_up, 1 − p_up), %), since}. The plain call (every row) is cached CACHE_S seconds."""

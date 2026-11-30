@@ -241,17 +241,6 @@ def heavy_selling_alert(pos: dict, ltp: float, day_pct: float, pace: float, inde
     return "\n".join(lines)
 
 
-def new_positions_alert(rows: list[dict]) -> str:
-    """🆕 positions picked up from Kite during market hours."""
-    lines = ["🆕 <b>Now following</b>"]
-    for p in rows:
-        lines.append(f"<b>{escape(p['symbol'])}</b> {p['qty']} sh @ {rs(p['avg_price'])} · stop {rs(p['stop'])} "
-                     f"({escape(p['stop_source'])}" + (f", risk {(1 - p['stop'] / p['avg_price']) * 100:.1f}%"
-                                                      if p.get("avg_price") else "") + ")")
-    lines.append("<i>Edit a stop on the dashboard; the live guard watches it from now on.</i>")
-    return "\n".join(lines)
-
-
 def gap_positions(broken: list[tuple[dict, float]], ok_count: int) -> str:
     lines = ["🌅 <b>Opening check · your positions</b>"]
     for pos, open_px in broken:

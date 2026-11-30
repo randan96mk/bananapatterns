@@ -40,7 +40,6 @@ logger = setup_logger("tips")
 
 AUTO = "🤖 Kite AUTO · "
 REFUSED_WAIT_S = 20                                  # after Kite refused an entry, the next auto attempt waits this long
-RETRY_CAUSES = ("market", "window", "max_open", "kill", "login", "entries", "loss", "mismatch", "day_closed")     # these can clear on their own
 
 
 def _now() -> datetime:
