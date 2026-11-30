@@ -1043,11 +1043,6 @@ def update_ingest_status(conn, token: int, symbol: str, *, full: bool = False, e
     )
 
 
-def get_ingest_status(conn, token: int) -> Optional[dict]:
-    row = conn.execute("SELECT * FROM ingest_status WHERE instrument_token = ?", (token,)).fetchone()
-    return dict(row) if row else None
-
-
 def start_run(conn, kind: str, total: int) -> int:
     cur = conn.execute("INSERT INTO ingest_runs (kind, started_at, total) VALUES (?, ?, ?)",
                        (kind, now_ist(), total))

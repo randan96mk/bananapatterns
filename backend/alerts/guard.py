@@ -88,13 +88,6 @@ def positions() -> list[dict]:
             "SELECT * FROM guard_positions ORDER BY symbol")]
 
 
-def set_stop(symbol: str, stop: float) -> bool:
-    with get_db() as conn:
-        cur = conn.execute("UPDATE guard_positions SET stop = ?, stop_source = 'manual', updated_at = ? "
-                           "WHERE symbol = ?", (stop, now_ist(), symbol))
-    return cur.rowcount == 1
-
-
 def evaluate(pos: dict, candles: list[dict], cfg: AlertsConfig) -> dict:
     """Today's numbers and which rules fire (before de-duplication)."""
     c = candles[-1]["close"]

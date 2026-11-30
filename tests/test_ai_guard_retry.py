@@ -217,13 +217,14 @@ def test_record_tick_subtracts_the_busy_overlap_and_keeps_the_raw_figure():
     with guard._busy_lock:
         guard._busy.append([t0 + 0.1, t0 + 2.1])                                        # 2000 ms busy inside a 2300 ms tick
     guard.record_tick(2300, t0)
-    assert abs(guard.tick_ms() - 300) < 30 and guard.tick_raw_ms() == 2300.0
-    srv = {"ram_free_gb": 10.0, "app_tick_ms": guard.tick_ms(), "app_tick_raw_ms": guard.tick_raw_ms()}
+    ms = guard.server()["app_tick_ms"]
+    assert abs(ms - 300) < 30 and guard.tick_raw_ms() == 2300.0
+    srv = {"ram_free_gb": 10.0, "app_tick_ms": ms, "app_tick_raw_ms": guard.tick_raw_ms()}
     models = {"night": {"present": True}, "day": {"present": True}, "error": None}
     assert guard.allowed("tips_ai_review", at("15:40"), c, srv, models) == (True, "ok")
     assert guard.tick_text() == "tick 0.3 s (2.3 s raw, model busy)"
     guard.record_tick(2300)                                                             # no t0: the raw figure
-    assert guard.tick_ms() == 2300.0 == guard.tick_raw_ms() and guard.tick_text() == "tick 2.3 s"
+    assert guard.server()["app_tick_ms"] == 2300.0 == guard.tick_raw_ms() and guard.tick_text() == "tick 2.3 s"
     srv = {"ram_free_gb": 10.0, "app_tick_ms": 2300.0, "app_tick_raw_ms": 2300.0}
     assert guard.allowed("tips_ai_review", at("15:40"), c, srv, models) == (False, "app tick 2.3 s over 2 s")
     srv = {"ram_free_gb": 10.0, "app_tick_ms": 2600.0, "app_tick_raw_ms": 4900.0}

@@ -186,7 +186,7 @@ def test_server_gauge_and_tick(ollama):
     assert s == {"ram_total_gb": 23.0, "ram_free_gb": 12.0, "load1": 0.5, "cpu_pct": 12.0, "ai_ram_mb": 5000, "app_tick_ms": 120.0,
                  "app_tick_raw_ms": 120.0, "app_tick_text": "tick 0.1 s"}
     guard.record_tick(2500.4)
-    assert guard.tick_ms() == 2500.4 and guard.server()["app_tick_ms"] == 2500.4
+    assert guard.server()["app_tick_ms"] == 2500.4
     ollama.fail = "down"
     assert guard.server()["ai_ram_mb"] is None
 
@@ -545,13 +545,13 @@ def test_scheduler_tick_records_its_duration(monkeypatch, cfg):
     sch = jobs.Scheduler(St(cfg), notifier_factory=lambda c: type("N", (), {"send": lambda *a, **k: False, "system": lambda *a, **k: None, "hold": None})())
     monkeypatch.setattr(jobs, "due_jobs", lambda *a, **k: [])
     assert sch.tick(at("12:00")) == []
-    ms = guard.tick_ms()
-    assert ms is not None and 0 <= ms < 5000 and guard.server()["app_tick_ms"] == ms
+    ms = guard.server()["app_tick_ms"]
+    assert ms is not None and 0 <= ms < 5000
     monkeypatch.setattr(jobs, "due_jobs", lambda *a, **k: (_ for _ in ()).throw(RuntimeError("boom")))
     guard.record_tick(0)
     with pytest.raises(RuntimeError):                                                   # a failing tick still records its time
         sch.tick(at("12:01"))
-    assert guard.tick_ms() is not None and guard.tick_ms() >= 0
+    assert guard.server()["app_tick_ms"] is not None and guard.server()["app_tick_ms"] >= 0
 
 
 def test_no_broker_names_in_the_module_texts():

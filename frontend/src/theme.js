@@ -55,6 +55,3 @@ export function useTheme() {
 
 // A CSS custom property's current value (charts need real colours, not var()).
 export const cssVar = (name) => getComputedStyle(document.documentElement).getPropertyValue(name).trim();
-
-// With alpha: cssVar colour (#rrggbb) + 2-digit hex alpha.
-export const withAlpha = (name, aa) => `${cssVar(name)}${aa}`;

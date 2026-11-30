@@ -291,7 +291,7 @@ def test_routes_today_card_overnight_and_stream(api):
     seed_real()
     pair("UP", 50, 58, day=TODAY, prev_day="2026-11-10")
     c = api.get("/api/today-card").json()
-    assert c["phase"] in today.PHASES and set(c["columns"]) == {"orders", "watch", "books"}
+    assert c["phase"] in ("morning", "session", "close", "evening") and set(c["columns"]) == {"orders", "watch", "books"}
     o = api.get("/api/ai/overnight").json()
     assert o["day"] == TODAY and o["rows"][0]["symbol"] == "UP" and o["unchanged"] == 0
     assert api.get("/api/ai/overnight?day=2026-11-10").json()["rows"] == []

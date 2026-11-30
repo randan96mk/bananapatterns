@@ -33,7 +33,6 @@ from backend.logging_config.logger import setup_logger
 logger = setup_logger("trend_breakout")
 
 INDEX = "NIFTY 50"
-SPLITS = ("Development", "Validation", "Out-of-sample")
 NEIGHBOURS = (("vol_mult", (1.3, 2.0)), ("stop_pct", (6.0, 10.0)), ("atr_mult", (1.5, 3.0)), ("hi_window", (10, 55)),
               ("exit_sma", (20,)), ("max_pos", (5, 15)), ("top", (0.5, 1.5)), ("regime", (False,)))
 # "top" moves relative to the universe: top 300 -> 150 / 450

@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect } from 'react';
 import { useLive } from '../services/live';
 
 const ICON = { warn: '⚠️', sell: '🔴', filter: '🟡', buy: '🟢', running: '🔵' };

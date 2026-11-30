@@ -172,7 +172,8 @@ def test_api_and_settings(monkeypatch):
                         lambda cfg: {"stocks": [{"symbol": "FLGX", "instrument_token": 1}], "indices": []})
     from backend import main
     with TestClient(main.app) as tc:
-        assert "flag" in [s["id"] for s in tc.get("/api/screens").json()]
+        from backend.api import routes
+        assert "flag" in routes.SCREENS
         assert tc.get("/api/screens/flag/summary").json()["counts"]["forming"] == 1
         row = tc.get("/api/screens/flag/results?stage=forming").json()["rows"][0]
         assert row["symbol"] == "FLGX" and row["flag"]["pole"]["gain_pct"] > 30

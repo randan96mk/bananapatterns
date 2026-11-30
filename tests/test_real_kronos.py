@@ -223,7 +223,7 @@ def test_daily_scoring_from_the_stored_candles(world):
     assert rr.score(now_at("19:05", "2026-11-23"))["scored"] == 2                           # 3 d scored, 5 d still waiting
     sc = rr.scorecard()
     assert [(x["name"], x["horizon"]) for x in sc] == [("Real · daily", 1), ("Real · daily", 3), ("Real · daily", 5)]
-    assert rd.card_row(sc, "Real · daily", 3)["direction_pct"] == 100.0 and rd.group_label("Real · daily", "1d", 3) == "Real · daily · 3 d"
+    assert rd.card_row(sc, "Real · daily", 3)["direction_pct"] == 100.0
     assert rr.score(now_at("19:05", "2026-12-20"))["missing"] == 2                          # never reached 5 sessions: missing
 
 

@@ -93,10 +93,6 @@ def tick_fresh() -> bool:
     return _tick_at is not None and (_time.monotonic() - _tick_at) < TICK_FRESH_S
 
 
-def tick_ms() -> Optional[float]:
-    return _tick_ms
-
-
 def tick_raw_ms() -> Optional[float]:
     return _tick_raw_ms
 

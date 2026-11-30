@@ -4,7 +4,7 @@ import pytest
 from kiteconnect import exceptions as kex
 
 from backend.config import IST, IngestConfig
-from backend.database.models import get_candles, get_db, get_ingest_status, get_runs
+from backend.database.models import get_candles, get_db, get_runs
 from backend.ingest import candles as cd
 from backend.ingest import universe as uni
 from tests.conftest import make_series
@@ -32,7 +32,7 @@ def test_full_then_incremental(fake_kite, make_client):
     assert r2["outcome"] == "incremental" and r2["added"] == 3
     with get_db() as conn:
         assert get_candles(conn, 7, limit=1)[0]["date"] == "2026-10-23"
-        st = get_ingest_status(conn, 7)
+        st = dict(conn.execute("SELECT * FROM ingest_status WHERE instrument_token = 7").fetchone())
     assert st["bars"] == r2["bars"] and st["last_error"] is None
 
     r3 = cd.sync_symbol(client, client.ingest, 7, "X", END)
@@ -86,7 +86,7 @@ def test_run_sync_records_per_symbol_failure_and_continues(fake_kite, make_clien
     assert snap["status"] == "partial" and snap["total"] == 4 and snap["failed"] == 1
     assert snap["errors"][0]["symbol"] == "ABB"
     with get_db() as conn:
-        assert "invalid instrument" in get_ingest_status(conn, 3329)["last_error"]
+        assert "invalid instrument" in conn.execute("SELECT last_error FROM ingest_status WHERE instrument_token = 3329").fetchone()[0]
         assert get_runs(conn)[0]["status"] == "partial"
 
 

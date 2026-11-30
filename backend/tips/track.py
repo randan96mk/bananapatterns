@@ -33,7 +33,6 @@ SPOT_KEYS = {"NIFTY": "NSE:NIFTY 50", "BANKNIFTY": "NSE:NIFTY BANK", "FINNIFTY":
              "MIDCPNIFTY": "NSE:NIFTY MID SELECT", "SENSEX": "BSE:SENSEX", "BANKEX": "BSE:BANKEX"}
 OPT_EXCH = {"SENSEX": "BFO", "BANKEX": "BFO"}
 WEEKLY = {"NIFTY": 1, "SENSEX": 3}                 # weekday of the weekly expiry (Tue / Thu) where a weekly exists
-UNTRACKED = {"log in": "log in", "no instrument": "no instrument", "no symbol": "no symbol"}
 
 
 def _expiry_iso(v) -> str:

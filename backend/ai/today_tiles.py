@@ -26,7 +26,6 @@ from backend.timefmt import ampm
 
 logger = setup_logger("ai")
 
-PANEL_PHASES = ("evening", "premarket", "market")
 PREMARKET_FROM = time(6, 0)
 NEAR_PCT = 3.0                       # a held name within this % of its stop is on the watch tile (red)
 SLIP_OK_PCT = 0.5                    # a fill this far from the plan's price or nearer: ok; further: warn
