@@ -2102,6 +2102,14 @@ reads its tables. Every number comes from code (quotes); the channel's "target d
 - The add line ends "· reply add 27"; **`add N`** on Telegram does what the card's Place add… does (the same guards).
 - The evening review's grades line lists the taken calls, then "N skipped (grades B×6 · D×3)".
 
+**📋 The day's transcript** (`backend/tips/transcript.py`): the day's channel posts as plain text, the channel's words
+exactly as posted (no decoding, no rewording), one block per post in posted order with its 12-hour IST time; replies show
+the quoted post's first line (`↩ "…"`), edits / deletions / photos are marked, and "with the app's actions" interleaves
+every hint's own log lines (`APP #44 · …`) in time order, for pasting into an AI to judge the logic. Research › Tips ›
+Channel feed: a day picker, the switch, **Copy** and **Download .txt**. Telegram: `transcript` · `transcript yesterday` ·
+`transcript 30 nov app` sends it as a file `tips_<day>.txt`. API: `GET /api/tips/transcript?day=YYYY-MM-DD&app=0|1`
+(`&download=1`: an attachment) and `GET /api/tips/transcript/days` (the days with posts, newest first, up to 60).
+
 **🏠 Home · Tips · Kite** (`backend/tips/home.py`, `GET /api/home/tips`, stream topic `home_tips`; `HomeTips.jsx`)
 
 Home shows two more cards next to "Tips · paper · separate": **Tips · Kite · today** (today's realised + open Kite P&L,

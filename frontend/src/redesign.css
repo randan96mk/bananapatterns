@@ -388,6 +388,7 @@
 .rd .tp-feed .fk .rtag { margin-left: 0; }
 .rd .tp-feed .chat { opacity: .45; } .rd .tp-feed .del .raw { text-decoration: line-through; text-decoration-color: color-mix(in srgb, var(--muted) 60%, transparent); }
 .rd .tp-feed + .rnote .btn { margin-left: 2px; }
+.rd .tp-tx { display: inline-flex; flex-wrap: wrap; gap: 6px; align-items: center; } .rd .tp-tx .tp-in { width: auto; font-size: 11.5px; padding: 1px 4px; } .rd .tp-tx a.btn { text-decoration: none; }
 .rd .ftab tr.tp-tot td { font-weight: 600; }
 .rd .tp-in { width: 100%; font-size: 12.5px; padding: 6px 8px; border-radius: 6px; border: 1px solid var(--border); background: var(--hover); color: var(--text); box-sizing: border-box; }
 .rd textarea.tp-in { resize: vertical; min-height: 72px; }

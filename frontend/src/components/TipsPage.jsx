@@ -1030,6 +1030,41 @@ function kindTag(p) {
   if (k === 'image' && p.hint_id != null) return <Tag>📷 screenshot #{p.hint_id}</Tag>;
   return <Tag>{k || 'post'}</Tag>;
 }
+// 💡 The day's transcript: Copy (fetched on click) and Download .txt; the channel's text as posted, unchanged.
+function Transcript() {
+  const today = dayKey(new Date());
+  const [days, setDays] = useState([today]);
+  const [day, setDay] = useState(today);
+  const [app, setApp] = useState(false);
+  const [note, setNote] = useState('');
+  const timer = useRef(null);
+  useEffect(() => {
+    let live = true;
+    api.getTipsTranscriptDays().then((d) => { if (live) setDays([...new Set([today, ...arr(d?.days)])]); }).catch(() => {});
+    return () => { live = false; clearTimeout(timer.current); };
+  }, [today]);
+  const flash = (t) => { setNote(t); clearTimeout(timer.current); timer.current = setTimeout(() => setNote(''), 2000); };
+  const copy = async () => {
+    try {
+      const text = await api.getTipsTranscript(day, app);
+      try {
+        await navigator.clipboard.writeText(text);
+      } catch {
+        const ta = document.createElement('textarea');
+        ta.value = text; ta.setAttribute('readonly', ''); ta.style.position = 'fixed'; ta.style.opacity = '0';
+        document.body.appendChild(ta); ta.select(); document.execCommand('copy'); document.body.removeChild(ta);
+      }
+      flash('copied ✓');
+    } catch (e) { flash(`not copied: ${e.message}`); }
+  };
+  return <span className="tp-tx">
+    <select className="tp-in" value={day} onChange={(e) => setDay(e.target.value)} aria-label="transcript day">
+      {days.map((d) => <option key={d} value={d}>{d === today ? `today · ${dayLabel(d)}` : dayLabel(d)}</option>)}</select>
+    <Switch on={app} onChange={setApp} label="with the app's actions" title="adds every hint's own log lines (APP #id) in time order" />
+    <button type="button" className="btn ghost small" onClick={copy} title="the day's posts as text, unchanged">{note || 'Copy'}</button>
+    <a className="btn ghost small" href={api.tipsTranscriptUrl(day, app, true)} download={`tips_${day}.txt`}>Download .txt</a>
+  </span>;
+}
 function Feed({ feed, reader }) {
   const [all, setAll] = useState(false);
   const posts = arr(feed);
@@ -1038,7 +1073,7 @@ function Feed({ feed, reader }) {
   const shown = all ? posts : posts.filter((p) => !isQuiet(p));
   const src = reader?.state === 'live' ? 'your account' : reader?.state === 'preview' ? 'public preview' : reader?.state === 'down' ? 'reader down' : 'not logged in';
   const lag = reader?.state === 'live' && isNum(reader?.lag_ms) && reader.lag_ms < 3600000 ? ` · ${Number(reader.lag_ms) < 1000 ? `${Math.round(reader.lag_ms)} ms` : `${Math.round(reader.lag_ms / 1000)} s`}` : '';
-  return <Panel title="Channel feed" meta={reader?.state ? String(reader.state).replace('_', ' ') : null} right={<span>{src}{lag}</span>}>
+  return <Panel title="Channel feed" meta={reader?.state ? String(reader.state).replace('_', ' ') : null} right={<><span>{src}{lag}</span><Transcript /></>}>
     {!shown.length && <p className="muted small rempty">{posts.length ? 'Only chatter so far.' : 'No posts yet: they appear here about a second after the channel posts.'}</p>}
     <div className="tp-feed">{shown.map((p, i) => {
       const q = isQuiet(p);

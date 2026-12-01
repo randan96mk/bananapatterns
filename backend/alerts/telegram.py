@@ -1,4 +1,4 @@
-"""Minimal Telegram Bot API client (sendMessage, sendPhoto, getUpdates, getMe).
+"""Minimal Telegram Bot API client (sendMessage, sendPhoto, sendDocument, getUpdates, getMe).
 
 Plain HTTPS via httpx, paced at 1 message per second (Telegram's per-chat
 limit), retried on 429 (honouring retry_after) and 5xx / network errors.
@@ -112,6 +112,13 @@ class TelegramClient:
         if silent:
             data["disable_notification"] = "true"
         return self._call("sendPhoto", data, files={"photo": ("chart.png", png, "image/png")})
+
+    def send_document(self, chat_id: str, filename: str, data: bytes, caption_html: str = "") -> dict:
+        """One file (multipart sendDocument), e.g. 💡 the day's transcript tips_<day>.txt."""
+        form = {"chat_id": chat_id}
+        if caption_html:
+            form.update(caption=caption_html[:MAX_CAPTION], parse_mode="HTML")
+        return self._call("sendDocument", form, files={"document": (filename, data, "text/plain")})
 
     def send_album(self, chat_id: str, photos: list[tuple[bytes, str]], silent: bool = True) -> list:
         """2-10 charts as one grouped album, each with its own caption (sendMediaGroup takes no buttons)."""
