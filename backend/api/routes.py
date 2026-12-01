@@ -12,7 +12,7 @@ from pathlib import Path
 from typing import Optional, Union
 
 from fastapi import APIRouter, HTTPException, Query, Request
-from fastapi.responses import HTMLResponse, RedirectResponse, Response
+from fastapi.responses import HTMLResponse, PlainTextResponse, RedirectResponse, Response
 from pydantic import BaseModel
 
 from backend.timefmt import ampm, ampm_date
@@ -2039,6 +2039,30 @@ def tips_summary():
     paper book, the settings."""
     from backend.tips import track as tt
     return tt.summary(S().config)
+
+
+@router.get("/tips/transcript")
+def tips_transcript(day: Optional[str] = None, app: int = 0, download: int = 0, channel: Optional[str] = None):
+    """💡 The day's channel transcript as plain text (the channel's text unchanged; app=1 adds the app's own log lines);
+    download=1 → an attachment tips_<day>.txt. day defaults to today (IST)."""
+    from backend.tips import transcript as tx
+    day = day or datetime.now(IST).date().isoformat()
+    if not re.fullmatch(r"\d{4}-\d{2}-\d{2}", day):
+        raise HTTPException(400, "day must be YYYY-MM-DD")
+    try:
+        text = tx.transcript(day, bool(app), channel)
+    except ValueError:
+        raise HTTPException(400, "day must be YYYY-MM-DD")
+    disp = "attachment" if download else "inline"
+    return PlainTextResponse(text, media_type="text/plain; charset=utf-8",
+                             headers={"Content-Disposition": f'{disp}; filename="tips_{day}.txt"'})
+
+
+@router.get("/tips/transcript/days")
+def tips_transcript_days(channel: Optional[str] = None):
+    """💡 The days that have posts (newest first, up to 60) for the transcript's day picker."""
+    from backend.tips import transcript as tx
+    return {"days": tx.days(60, channel), "today": datetime.now(IST).date().isoformat()}
 
 
 @router.get("/tips/hints")

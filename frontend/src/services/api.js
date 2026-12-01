@@ -174,6 +174,15 @@ export const tipsKiteTest = () => req('POST', '/api/tips/kite/test', {});       
 export const tipsKiteDryClear = () => req('POST', '/api/tips/kite/dry/clear', {});   // void today's dry run
 export const tipsKiteRehearse = () => req('POST', '/api/tips/kite/dry/rehearse', {}); // a made-up hint to rehearse on (dry run)
 export const tipsKiteDayCheck = () => req('POST', '/api/tips/kite/daycheck', {});     // the Kite day check now (3:35 PM by itself)
+// 💡 the day's channel transcript (plain text, the channel's words unchanged; app: with the app's own lines)
+export const tipsTranscriptUrl = (day, app = false, download = false) =>
+  `/api/tips/transcript?day=${encodeURIComponent(day || '')}&app=${app ? 1 : 0}${download ? '&download=1' : ''}`;
+export const getTipsTranscriptDays = () => req('GET', '/api/tips/transcript/days');
+export async function getTipsTranscript(day, app = false) {
+  const res = await fetch(tipsTranscriptUrl(day, app));
+  if (!res.ok) throw new Error(`${res.status} ${res.statusText}`);
+  return res.text();
+}
 export const tipsTestPost = (text) => req('POST', '/api/tips/test-post', { text });
 // 🤖 AI on Tips: the weekly channel profile (Research › Tips › Track); Write now is one per hour (429 before that)
 // 📈 the market read: the "Market now" panel (Research › Tips) and the candle model's scorecard (Settings › market / ai)

@@ -20,6 +20,8 @@
   tips / tip N / take N [lots|half] / skip N / exit N / trail N <px> / stop N <px> / add N / pause N / resume N / tips channels
                                💡 Tips: the status line, a hint's card, take it into the Tips paper book (2 = lots),
                                skip it (still scored), close it, move its stop, pause / resume it, the channels read
+  transcript [day] [app]       💡 Tips: the day's channel text as posted (unchanged) as a file tips_<day>.txt; day: today
+                               (default), yesterday, 30 nov, 2026-11-30; `app` adds the app's own log lines
 
 Only messages from the configured chat_id are answered; anyone else is ignored.
 Commands older than STALE_SEC (sent while the app was off) are skipped. The poller
@@ -96,6 +98,10 @@ class BotCommands:
             if w0 == "btc":                                                                        # ₿ "btc quiet 2h" / "btc quiet off"
                 if self.clock().timestamp() - m.get("date", 0) <= STALE_SEC:
                     handled += int(self._say(notifier, self.btc(parts[1:])))
+                continue
+            if w0 == "transcript":                                                                 # 💡 "transcript 30 nov app"
+                if self.clock().timestamp() - m.get("date", 0) <= STALE_SEC:
+                    handled += int(self.transcript(parts[1:], notifier))
                 continue
             if w0 == "tips" or (w0 in TIPS_WORDS and len(parts) > 1 and parts[1].isdigit()):   # 💡 "skip 12" (a number) is Tips
                 if self.clock().timestamp() - m.get("date", 0) <= STALE_SEC:
@@ -445,6 +451,21 @@ class BotCommands:
             return f"Not changed: {msg.escape(str(exc))}"
         return ""
 
+    def transcript(self, args: list, notifier: Notifier) -> bool:
+        """💡 transcript [day] [app]: the day's channel text as a document tips_<day>.txt (`app`: with the app's lines)."""
+        from backend.tips import transcript as tx
+        words = [a for a in args if a.lower() != "app"]
+        day = tx.parse_day(words, self.clock().astimezone(IST).date())
+        if day is None:
+            return self._say(notifier, f"Not a day: {msg.escape(' '.join(words))} · try transcript, transcript yesterday, transcript 30 nov app")
+        text = tx.transcript(day, len(words) < len(args), now=self.clock())
+        try:
+            notifier.client.send_document(notifier.chat_id, f"tips_{day}.txt", text.encode("utf-8"), f"💡 Tips transcript · {day}")
+        except Exception as exc:
+            logger.warning("Transcript send failed: %s", exc)
+            return self._say(notifier, f"Transcript not sent: {msg.escape(str(exc))}")
+        return True
+
     def handle(self, command: str, notifier: Notifier, arg: str = "") -> bool:
         st, now = self.state, self.clock()
         if command in ("/ai", "/aistop", "/aistart", "/airerun"):
@@ -488,5 +509,5 @@ class BotCommands:
             return self._say(notifier, "Commands: /login · /status · /top (next session's plan) · /watch [SYM] · "
                                        "/unwatch SYM · /mute SYM · /chart SYM · skip SYM / unskip SYM / hold / full SYM (today's real "
                                        "BUYs, before the send) · filled SYM / unfilled SYM (a real BUY's fill: confirm it, or remove it with yes) · opt / opt close / opt hold (the options "
-                                       "book) · ai / ai stop / ai start / ai rerun (the local AI) · sugg / accept N / yes N / dismiss N [wrong|knew|later] / why N (the AI's suggestions) · ask &lt;question&gt; (ask the app) · tips / tip N / take N [lots|half] / skip N / exit N / trail N &lt;px&gt; / stop N &lt;px&gt; / add N / pause N / resume N / tips channels (💡 Tips). Buttons under alerts: Watch, Mute, Chart, I bought.")
+                                       "book) · ai / ai stop / ai start / ai rerun (the local AI) · sugg / accept N / yes N / dismiss N [wrong|knew|later] / why N (the AI's suggestions) · ask &lt;question&gt; (ask the app) · tips / tip N / take N [lots|half] / skip N / exit N / trail N &lt;px&gt; / stop N &lt;px&gt; / add N / pause N / resume N / tips channels / transcript [day] [app] (💡 Tips; transcript: the day's channel text as a .txt). Buttons under alerts: Watch, Mute, Chart, I bought.")
         return False
