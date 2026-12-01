@@ -694,12 +694,15 @@ def set_stop(config, hid: int, value, who: str = "page", now: Optional[datetime]
         return out
 
 
-def channel_stop(config, hid: int, value, text: str, now: datetime, client=None, kite: bool = True, notify: bool = True) -> Optional[str]:
+def channel_stop(config, hid: int, value, text: str, now: datetime, client=None, kite: bool = True, notify: bool = True,
+                 with_: Optional[str] = None) -> Optional[str]:
     """The channel's SL arrives for a hint whose stop is provisional or yours: applied at once, no click (the channel's
     SL always replaces them). Before the fill: the plan (and an armed Kite entry's stop_px); after the fill: the Kite SL
     modified once and the paper stop moved. A closed hint: logged only. One event line + one Telegram line. Returns the
     line, or None when the stop is not provisional / yours any more. Under kite_orders._LOCK; the Kite call is made with
-    no DB connection open, the hint is then written in one transaction. Never raises a Kite error (logged + told)."""
+    no DB connection open, the hint is then written in one transaction. Never raises a Kite error (logged + told).
+    `with_` ("with the add's activation"): the channel's SL riding in a post with its own action revises ANY stop,
+    the channel's own too ("channel SL 500 → 480 (with the add's activation)"); None when it equals the stop now."""
     from backend.tips import kite_orders as ko
     v = float(value)
     quote = (text or "").strip().replace("\n", " ")[:80]
@@ -709,10 +712,13 @@ def channel_stop(config, hid: int, value, text: str, now: datetime, client=None,
             return None
         st = h.get("stop") or {}
         osrc = pl.stop_src(st)
-        if osrc not in pl.REPLACEABLE:
+        revise = osrc == "channel" or (with_ is not None and osrc is not None)
+        if (osrc not in pl.REPLACEABLE and not revise) or (revise and float(st["value"]) == v):
             return None
         k = ko.kstate(h)
         what = f"stop {pl.fmt(st.get('value'))} (provisional)" if osrc == "provisional" else f"your {pl.fmt(st.get('value'))}"
+        if revise and (h.get("status") in ("closed", "expired") or k["state"] == "closed"):
+            return None
         if h.get("status") in ("closed", "expired") or k["state"] == "closed":
             line = (f"the channel's SL {pl.fmt(v)} · logged · the trade closed at the "
                     + ("provisional stop" if osrc == "provisional" else "your stop"))
@@ -727,10 +733,11 @@ def channel_stop(config, hid: int, value, text: str, now: datetime, client=None,
                 kline = f"Kite: the channel's SL {pl.fmt(v)} not applied on Kite: {str(exc)[:120]} · your call"
                 ko._log(k, now, kline)
             ko.save_kite(h)
-        line = f"{what} → {pl.fmt(v)} (the channel's)"
+        line = (f"channel SL {pl.fmt(st.get('value'))} → {pl.fmt(v)}" + (f" ({with_})" if with_ else "")) if revise \
+            else f"{what} → {pl.fmt(v)} (the channel's)"
 
         def apply(x: dict) -> None:
-            if pl.stop_src(x.get("stop")) not in pl.REPLACEABLE:
+            if pl.stop_src(x.get("stop")) not in pl.REPLACEABLE and not revise:
                 return
             _stop_change(x, v, "channel", now)
             _apply_stop(config, x, v, force=False)
