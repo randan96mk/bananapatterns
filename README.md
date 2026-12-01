@@ -2489,7 +2489,9 @@ and in Telegram (`tip N`, the new-hint line's "now …", the Kite "unfilled entr
   provisional (amber tile, header chip) so the plan is complete and auto can arm it. An index level or a market entry
   still waits ("stop missing"). The channel's SL replaces it the moment it comes, with no click: before the fill the
   plan and the armed entry's stop, after the fill the Kite SL order is modified once; a trade already closed at the
-  provisional stop only logs it. The call's grade still counts "no stop in the post".
+  provisional stop only logs it. The call's grade still counts "no stop in the post". An "sl N" in any later post
+  revises the stop, even one the channel set itself, alongside whatever else the post says ("near 540 active.. you can
+  add sl 480": the add's activation and "channel SL 500 → 480", one Telegram line).
 - **Set stop…** (the stop tile; `POST /api/tips/hints/{id}/stop {value, rev?}`; Telegram `stop N 510`): your stop, through
   one confirm. Before the fill it rewrites the plan and the SL placed on the fill; after the fill it modifies the SL
   order on Kite (modify_stop's guards, the right side of the price, skipped when already there). The channel's SL, when

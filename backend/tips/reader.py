@@ -190,7 +190,7 @@ def ingest(config, channel: str, post_id: int, posted_at, text: str, has_media: 
     if conn is None:
         with get_db() as c:
             out = ingest(config, channel, post_id, posted_at, text, has_media, source, push, model, client, c, reply_to)
-        if out.get("channel_stop") is not None and out.get("hint_id"):   # 🛑 the DB connection is closed: the Kite lock next
+        if out.get("channel_stop") is not None and out.get("hint_id") and not out.get("stop_with"):   # 🛑 the DB connection is closed: the Kite lock next
             at = datetime.fromisoformat(out["at"])
             fresh = (datetime.now(IST) - at).total_seconds() <= PUSH_MAX_AGE_S
             try:
@@ -218,6 +218,9 @@ def ingest(config, channel: str, post_id: int, posted_at, text: str, has_media: 
             from backend.tips import ai4                  # 🤖 the call grade (code) before any arming; never acts
             ai4.on_post(config, out)
             armed = kite_after(config, client, out, push, fold=None if held_back is None else "all" if out.get("kind") == "hint" else "armed")
+        if out.get("stop_with") and out.get("hint_id"):     # 🛑 the SL riding with the post: after its main action (an add armed
+            _stop_after(config, client, out, text, live)    # first: a moved stop blocks the add), one line for both
+        if live:
             if held_back is not None:
                 bk.push(config, *folded(config, out, held_back, armed))
             if out.get("kind") == "hint" and out.get("hint_id"):
@@ -342,6 +345,10 @@ def ingest(config, channel: str, post_id: int, posted_at, text: str, has_media: 
             if source == "import":
                 bk.event(h, posted, f'channel: "{text[:80]}"', "channel")
                 line = "follow-up"
+            elif cst is not None and stop_with(h, act, text) and not done:   # 🛑 the SL rides with the post's own action:
+                line = bk.channel_action(config, h, act, text, now, conn=conn)    # both (the SL after kite_after)
+                out["channel_stop"], out["stop_with"] = cst, stop_with(h, act, text)
+                out["stop_from"] = (h.get("stop") or {}).get("value")
             elif cst is not None:                            # applied after the post is stored (book.channel_stop, the Kite lock)
                 if done:
                     bk.event(h, posted, f'channel: "{text[:80]}" · {done}', "channel")
@@ -368,6 +375,8 @@ def ingest(config, channel: str, post_id: int, posted_at, text: str, has_media: 
                 fu = (f"tips|fu|{channel}|{post_id}", msg.tips_followup(h, text, line, now, act))
                 if out.get("channel_stop") is None:
                     out["push"] = fu
+                elif out.get("stop_with"):                   # ONE line: the main action · SL 500 → 480 (after the Kite step)
+                    out["push_with_stop"] = fu
                 elif done:                                   # the channel's SL pushes its own line only when held (T6):
                     out["push_if_unheld"] = (fu[0], msg.tips_followup(h, text, done, now, act))     # the plan line then
     return out
@@ -458,7 +467,7 @@ def kite_after(config, client, out: dict, push: bool = True, fold: Optional[str]
         loud = push and not out.get("quiet")               # 🔕 a quiet follow-up (push_level normal): the card log only
         if out.get("kind") == "follow_up" and out.get("hint_id") and out.get("corrected"):
             ka.on_edited(config, client, out["hint_id"], out["corrected"], now, notify=loud, why="the channel's correction")
-        if out.get("kind") == "follow_up" and out.get("hint_id") and out.get("act") and out.get("channel_stop") is None:
+        if out.get("kind") == "follow_up" and out.get("hint_id") and out.get("act") and (out.get("channel_stop") is None or out.get("stop_with")):
             kline = ka.on_followup(config, client, out["hint_id"], out["act"], out.get("text") or "", now, notify=loud)
             try:                                           # 🤖 the AI second opinion (informational: never acts)
                 from backend.tips import kite_check as kc
@@ -470,6 +479,30 @@ def kite_after(config, client, out: dict, push: bool = True, fold: Optional[str]
     except Exception:
         logger.exception("Tips Kite after the post failed")
     return None
+
+
+def _stop_after(config, client, out: dict, text: str, live: bool) -> None:
+    """🛑 The channel's SL riding with a post's own action, applied after that action's Kite step (book.channel_stop,
+    under the Kite lock: Kite first, then one DB write); the follow-up's ONE Telegram line carries both:
+    "<main line> · SL 500 → 480"."""
+    at = datetime.fromisoformat(out["at"])
+    fresh = (datetime.now(IST) - at).total_seconds() <= PUSH_MAX_AGE_S
+    ln = None
+    try:
+        from backend.tips import kite_orders as ko
+        ln = bk.channel_stop(config, out["hint_id"], out["channel_stop"], text, at, client=client,
+                             kite=fresh and ko.mode(config) != "off", notify=False, with_=out["stop_with"])
+    except Exception:
+        logger.exception("Tips: the channel's SL not applied")
+    bit = (f"SL {pl.fmt(out.get('stop_from'))} → {pl.fmt(out['channel_stop'])}"
+           + (" · not applied on Kite · your call" if "not applied" in ln else "")) if ln else None
+    if bit:
+        out["line"] = f"{out.get('line')} · {bit}"
+    fu = out.pop("push_with_stop", None)
+    if fu and live:
+        from backend.alerts import messages as msg
+        h = bk.load(out["hint_id"]) or {}
+        bk.push(config, fu[0], msg.tips_followup(h, text, out["line"], at, out.get("act")))
 
 
 def resize_hint(config, h: dict, act: dict, posted: datetime) -> Optional[str]:
@@ -623,19 +656,40 @@ def ingest_ltp(config, h: dict, client, posted: datetime, source: str) -> Option
 
 
 def channel_stop_of(h: dict, text: str, posted: datetime, act: Optional[dict]) -> Optional[float]:
-    """🛑 The channel's premium SL in this follow-up when the hint's stop is provisional or yours (it replaces it), else
-    None: "Sl 530" (the plan post) or "revise sl 530" (a stop action)."""
-    if pl.stop_src(h.get("stop")) not in pl.REPLACEABLE:
-        return None
+    """🛑 The channel's premium SL in this follow-up, else None. A provisional / your stop: "Sl 530" (the plan post) or
+    "revise sl 530" (a stop action) replaces it. A stop the channel set itself: an "sl N" riding in any later post
+    ("near 540 active.. you can add sl 480", 1 Dec) revises it when N differs and the hint is not over (a "revise sl"
+    post keeps its own path: channel_action / kite_auto); never from a result post, a spot stop or the call again."""
     a = (act or {}).get("action")
-    if a == "stop" and not act.get("spot") and act.get("value") is not None:
+    src = pl.stop_src(h.get("stop"))
+    if src in pl.REPLACEABLE and a == "stop" and not act.get("spot") and act.get("value") is not None:
         return float(act["value"])
-    if a in PLAN_SKIP_ACTIONS:
+    if src is None or a in PLAN_SKIP_ACTIONS or (src not in pl.REPLACEABLE and a in ("stop", "repeat")):
         return None
-    st = dc.decode(text, posted).get("stop") or {}
-    if st.get("kind") == "premium" and st.get("value") is not None:
+    d = dc.decode(text, posted)
+    st = d.get("stop") or {}
+    if st.get("kind") != "premium" or st.get("value") is None:
+        return None
+    if src in pl.REPLACEABLE:
         return float(st["value"])
-    return None
+    if (h.get("status") in ("closed", "expired", "skipped") or (h.get("kite") or {}).get("state") == "closed"
+            or dc.looks_like_hint(d, text) or float(st["value"]) == float(h["stop"]["value"])):
+        return None                                     # over / the call's own SL again / "sl 500" again: unchanged
+    return float(st["value"])
+
+
+def stop_with(h: dict, act: Optional[dict], text: str) -> Optional[str]:
+    """The post's main action that a channel SL rides with ("with the add's activation" / "with the channel's active"),
+    or None when the SL is the post's only news (book.channel_stop's own line)."""
+    a = (act or {}).get("action")
+    if a in (None, "price", "note", "stop"):
+        return None
+    if a == "active":
+        lv = next((x.get("level") for x in [(h.get("kite") or {}).get("add_offer") or {}] + list(h.get("adds") or [])
+                   if isinstance(x, dict) and x.get("level") is not None), None)
+        if lv is not None and re.search(rf"\b{re.escape(pl.fmt(lv))}\b", text or ""):
+            return "with the add's activation"
+    return f"with the channel's {a}"
 
 
 PLAN_SKIP_ACTIONS = ("targets", "sl_hit", "exit", "partial", "trail")     # "tgt 1 done" states a result, not a plan
