@@ -405,6 +405,12 @@ def decode(text: str, posted_at, fill: Optional[Callable[[str, list], dict]] = N
     if side:
         out["side"], decoded["side"] = side, how
     st = _stop(_segment(text, SL_RE), side, opt)
+    if st["kind"] == "premium":                         # 🛑 an SL on the wrong side of the entry is a typo: not applied
+        from backend.tips.plan import stop_typo
+        typo = stop_typo({"side": side, "entry": entry}, st["value"])
+        if typo:
+            out["stop_note"], decoded["stop"] = typo, "code"
+            st = {"kind": "none", "value": None}
     out["stop"] = st
     if st["kind"] != "none":
         decoded["stop"] = "code"

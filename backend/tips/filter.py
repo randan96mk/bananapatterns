@@ -291,14 +291,17 @@ S_RESULT = re.compile(r"\b(?:tgt|target)s?\s*\d?\s*(?:(?:and|&|,|/)\s*\d\s*)?(?:
 S_BOOK = re.compile(r"\b(?:book|booking|exit|exited|trail|trailing|tsl|npnl)\b")
 S_ACTIVE = re.compile(r"(?<!not )\b(?:active|activated)\b|\bcmp\s*[:\-]?\s*\d")
 S_CMP = re.compile(r"\bcmp\b\D{0,20}\d")                 # "cmp 550" / "Cmp near 550": with a wait phrase it is a wait
+S_EITHER = re.compile(r"\bwhich\s*ever\s+(?:one\s+)?(?:gets?\s+)?activ\w*\s+first\b")   # ↔ "Take whichever activates first" (1 Dec)
 S_GENERAL = re.compile(r"\b(?:all|any)\s+(?:the\s+)?(?:trades|calls|positions)\b|\bexit them\b")     # a reminder to everyone, not one call
 
 
 def strong_kind(text: str) -> Optional[str]:
-    """result | book | avoid | active | wait | None."""
+    """result | book | avoid | active | wait | either | None."""
     low = (text or "").lower().replace("’", "'")
     if not low.strip() or S_GENERAL.search(low):
         return None
+    if S_EITHER.search(low):
+        return "either"
     if S_RESULT.search(low):
         return "result"
     if S_BOOK.search(low):
@@ -327,10 +330,36 @@ def strong_followup(text: str, hints: list[dict], posted: Optional[datetime] = N
     hs = [h for h in hints if not named or check_link(text, h)]
     if not hs:
         return None
+    if k == "either":
+        pair = either_pair(hs, posted)
+        return pair[1] if pair else None
     if k in ("result", "book"):
         pick = [h for h in hs if engaged(h)] or [h for h in hs if not stopped(h)] or hs
     else:
         pick = [h for h in hs if not_taken(h)]
+    return pick[-1]["id"] if pick else None
+
+
+def either_pair(hints: list[dict], posted: Optional[datetime] = None, minutes: int = 10) -> Optional[tuple]:
+    """↔ The two newest open, not-taken calls posted within `minutes` of each other and of this post: (older id, newer
+    id), else None."""
+    hs = [h for h in hints if not stopped(h) and not_taken(h) and _age_ok(h, posted, minutes)]
+    if len(hs) < 2:
+        return None
+    a, b = hs[-2], hs[-1]
+    try:
+        gap = datetime.fromisoformat(b["posted_at"]) - datetime.fromisoformat(a["posted_at"])
+    except (TypeError, ValueError, KeyError):
+        return None
+    return (a["id"], b["id"]) if gap <= timedelta(minutes=minutes) else None
+
+
+def cancel_pick(text: str, hints: list[dict]) -> Optional[int]:
+    """↔ "Ce got activated , so PE trade is cancelled" / "pe cancelled": the newest open call of that option type."""
+    m = pl.CANCEL_TYPE_RE.search((text or "").lower())
+    if not m:
+        return None
+    pick = [h for h in hints if h.get("opt_type") == m.group(1).upper()]
     return pick[-1]["id"] if pick else None
 
 

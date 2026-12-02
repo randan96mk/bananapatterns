@@ -292,6 +292,9 @@ def ingest(config, channel: str, post_id: int, posted_at, text: str, has_media: 
         sf = flt.strong_followup(text, hints, posted) or flt.level_post(text, hints, posted)
         if sf:
             kind, hint_id = "follow_up", sf
+    cx = flt.cancel_pick(text, hints) if kind != "hint" and not repeat else None
+    if cx:                                              # ↔ "Ce got activated , so PE trade is cancelled": the PE call, even
+        kind, hint_id, by = "follow_up", cx, "code"     # as a reply to a post that is not a call
     cur = conn.execute("INSERT INTO tips_posts (channel, post_id, posted_at, text, has_media, kind, hint_id, classified_by, model, ms, source, created, reply_to) "
                        "VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)", (channel, int(post_id), posted.isoformat(timespec="seconds"), text, int(bool(has_media)),
                                                               kind, hint_id, by, mdl, ms, source, now_ist(), reply_to))
@@ -324,7 +327,8 @@ def ingest(config, channel: str, post_id: int, posted_at, text: str, has_media: 
         if push and source in ("live", "preview") and config.tips.push_hints and fresh:
             from backend.alerts import messages as msg
             out["push"] = (f"tips|hint|{h['id']}", msg.tips_hint(h) + size_line(config, h)
-                           + "".join(f"\n📏 {add_line(config, a)}" for a in (h.get("adds") or [])))
+                           + "".join(f"\n📏 {add_line(config, a)}" for a in (h.get("adds") or []))
+                           + (f"\n⚠ {h['stop_note']}" if h.get("stop_note") else ""))
     elif kind == "follow_up" and hint_id:
         h = bk.load(hint_id, conn)
         if h:
@@ -335,7 +339,21 @@ def ingest(config, channel: str, post_id: int, posted_at, text: str, has_media: 
                 act = {"action": "level", "mode": lv.get("mode"), "lo": lv.get("lo"), "hi": lv.get("hi")}
             before = {k: (dict(h[k]) if isinstance(h.get(k), dict) else h.get(k)) for k in ("symbol", "strike", "opt_type", "entry")}
             now = posted                                     # the post's own time (Telegram's clock, ~1 s behind)
+            live_fu = source != "import"
+            ei = either_mark(h, text, hints, posted, conn) if live_fu else None    # ↔ "take whichever activates first"
+            act = add_activation(h, act, text) if live_fu else act                 # 📏 "550 active" at the add's level
+            kept = keep_add(config, h, act, posted) if live_fu else None           # 📏 an add before the fill: on the call
+            if kept:
+                act = {**act, "kept": True}
             cst = channel_stop_of(h, text, posted, act)      # 🛑 the channel's SL over a provisional / your stop
+            typo = None                                      # 🛑 an SL on the wrong side of the entry / the fill: not applied
+            tv = cst if cst is not None else (act.get("value") if act.get("action") == "stop" and not act.get("spot") else None)
+            if live_fu and tv is not None:
+                note = pl.stop_typo(h, tv, fill_px(h), last_px(h))
+                if note:
+                    typo, cst = pl.stop_typo_line(h, note), None
+                    if act.get("action") == "stop":
+                        act = {"action": "note", "stop_typo": tv}
             filled = complete_plan(config, h, text, posted, act)   # "SL 410 / TGT 520/550/600+" posted after the call
             done = repeat_line(h, filled) if repeat else filled
             if fix:
@@ -345,6 +363,19 @@ def ingest(config, channel: str, post_id: int, posted_at, text: str, has_media: 
             if source == "import":
                 bk.event(h, posted, f'channel: "{text[:80]}"', "channel")
                 line = "follow-up"
+            elif ei:
+                bk.event(h, posted, f'channel: "{text[:80]}" · {ei}', "channel")
+                line = ei
+            elif typo:
+                a0 = act.get("action")
+                main = done or (bk.channel_action(config, h, act, text, now, conn=conn) if a0 not in (None, "price", "note", "stop") else None)
+                if done:
+                    bk.event(h, posted, f'channel: "{text[:80]}" · {done}', "channel")
+                bk.event(h, posted, f'channel: "{text[:80]}" · {typo}', "channel")
+                line = f"{main} · {typo}" if main else typo
+            elif kept and not done and cst is None:
+                bk.event(h, posted, f'channel: "{text[:80]}" · {kept}', "channel")
+                line = kept
             elif cst is not None and stop_with(h, act, text) and not done:   # 🛑 the SL rides with the post's own action:
                 line = bk.channel_action(config, h, act, text, now, conn=conn)    # both (the SL after kite_after)
                 out["channel_stop"], out["stop_with"] = cst, stop_with(h, act, text)
@@ -359,6 +390,9 @@ def ingest(config, channel: str, post_id: int, posted_at, text: str, has_media: 
                 line = done
             else:
                 line = bk.channel_action(config, h, act, text, now, conn=conn)
+            if kept and line != kept:
+                bk.event(h, posted, kept, "channel")
+                line = f"{line} · {kept}"
             sz = resize_hint(config, h, act, posted)
             if sz:
                 line = f"{line} · {sz}"
@@ -369,7 +403,7 @@ def ingest(config, channel: str, post_id: int, posted_at, text: str, has_media: 
             out["line"] = line
             out["act"], out["text"], out["at"] = act, text, posted.isoformat(timespec="seconds")
             out["plan_line"] = filled
-            out["quiet"] = quiet_followup(config, h, act, text, line, bool(filled or cst is not None or sz or fix or ms))
+            out["quiet"] = quiet_followup(config, h, act, text, line, bool(filled or cst is not None or sz or fix or ms or typo or ei or kept))
             if push and source in ("live", "preview") and config.tips.push_followups and not out["quiet"]:
                 from backend.alerts import messages as msg
                 fu = (f"tips|fu|{channel}|{post_id}", msg.tips_followup(h, text, line, now, act))
@@ -678,6 +712,75 @@ def channel_stop_of(h: dict, text: str, posted: datetime, act: Optional[dict]) -
     return float(st["value"])
 
 
+def fill_px(h: dict) -> Optional[float]:
+    """Our fill price: the Kite entry's (entered / closed), else an open paper position's, else None."""
+    k = h.get("kite") if isinstance(h.get("kite"), dict) else {}
+    if k.get("state") in ("entered", "closed") and k.get("entry_px") is not None:
+        return float(k["entry_px"])
+    pos = h.get("pos") or {}
+    if h.get("taken") and pos.get("state") in ("open", "closed") and pos.get("entry_px") is not None:
+        return float(pos["entry_px"])
+    return None
+
+
+def last_px(h: dict) -> Optional[float]:
+    """The last premium the record run / the paper position saw (no DB read), or None."""
+    v = ((h.get("pos") or {}).get("run") or {}).get("last_ltp") or (h.get("run") or {}).get("last_ltp")
+    return float(v) if v is not None else None
+
+
+def either_mark(h: dict, text: str, hints: list, posted: datetime, conn) -> Optional[str]:
+    """↔ "Take whichever activates first": the two newest open, not-taken calls (within 10 min of each other and of this
+    post) become an exclusive pair (h["either"] = the other's id on both); the first to fill closes the other. The line,
+    or None when the post is not that / no pair."""
+    if flt.strong_kind(text) != "either":
+        return None
+    pair = flt.either_pair(hints, posted)
+    if not pair:
+        return None
+    a, b = pair
+    for x, y in ((a, b), (b, a)):
+        if x == h["id"]:
+            h["either"] = y
+        else:
+            o = bk.load(x, conn)
+            if o:
+                o["either"] = y
+                bk.event(o, posted, f"either-or with #{y} · the first to fill closes the other", "channel")
+                bk.save(o, conn)
+    return f"either-or: #{a} / #{b} · the first to fill closes the other"
+
+
+def add_activation(h: dict, act: dict, text: str) -> dict:
+    """📏 "550 active" / "near 550 active" / "550 add" / "550 activated" on a hint whose entry filled, the figure within
+    2 % of a stored add's level (and not the entry's): that add's activation (act + add_level, add); else act unchanged."""
+    if act.get("action") not in ("active", "price") or not bk.filled(h):
+        return act
+    m = pl.ADD_ACT_RE.search((text or "").lower())
+    if not m:
+        return act
+    x = float(m.group(1))
+    lvl = pl.entry_level(h)
+    adds = [a for a in [(h.get("kite") or {}).get("add_offer") if isinstance(h.get("kite"), dict) else None] + list(h.get("adds") or [])
+            if isinstance(a, dict) and a.get("level") is not None]
+    for a in adds:
+        lv = float(a["level"])
+        if abs(x - lv) <= 0.02 * lv and not (lvl is not None and abs(x - lvl) < abs(x - lv)):
+            return {**act, "action": "active", "add_level": a["level"],
+                    "add": {"lots": a.get("lots"), "level": a["level"], "cond": a.get("cond")}}
+    return act
+
+
+def keep_add(config, h: dict, act: dict, posted: datetime) -> Optional[str]:
+    """📏 An add posted in its own message BEFORE the fill ("add more 3 lots near 540 after activation"): kept on the
+    hint (h["adds"], the call-text add's shape), armed with kite_follow_adds when the entry fills. The line, or None."""
+    if act.get("action") != "add" or act.get("level") is None or bk.filled(h) or h.get("status") in ("closed", "expired", "skipped"):
+        return None
+    a = {"lots": act.get("lots"), "level": act.get("level"), "cond": act.get("cond"), "at": posted.date().isoformat()}
+    h["adds"] = [x for x in (h.get("adds") or []) if not (isinstance(x, dict) and x.get("level") == a["level"])] + [a]
+    return add_line(config, a)
+
+
 def stop_with(h: dict, act: Optional[dict], text: str) -> Optional[str]:
     """The post's main action that a channel SL rides with ("with the add's activation" / "with the channel's active"),
     or None when the SL is the post's only news (book.channel_stop's own line)."""
@@ -714,9 +817,14 @@ def complete_plan(config, h: dict, text: str, posted: datetime, act: Optional[di
     had_stop = ((h.get("stop") or {}).get("kind") or "none") != "none"
     had_tg = bool(h.get("targets"))
     bits = []
+    typo = None
     if st.get("kind", "none") != "none" and st.get("value") is not None and not had_stop:
-        h["stop"] = st
-        bits.append(f"stop {pl.fmt(st['value'])}")
+        note = pl.stop_typo(h, st["value"], fill_px(h), last_px(h)) if st.get("kind") == "premium" else None
+        if note:                                        # 🛑 the wrong side of the entry: a typo, waits for the correction
+            typo = pl.stop_typo_line(h, note)
+        else:
+            h["stop"] = st
+            bits.append(f"stop {pl.fmt(st['value'])}")
     if tg and not had_tg:
         h["targets"], h["open_ended"] = tg, bool(d.get("open_ended"))
         bits.append("targets " + "/".join(pl.fmt(t) for t in tg) + ("+" if d.get("open_ended") else ""))
@@ -725,7 +833,7 @@ def complete_plan(config, h: dict, text: str, posted: datetime, act: Optional[di
         h["targets"], h["open_ended"] = tg, bool(d.get("open_ended"))
         bits.append(f"targets revised {old_tg} → " + "/".join(pl.fmt(t) for t in tg) + ("+" if d.get("open_ended") else ""))
     if not bits:
-        return None
+        return typo
     if not h.get("taken") and (h.get("run") or {}).get("state") in (None, "waiting"):
         check_level(config, h)                          # 🔎 the channel's SL / targets: a reference for the level
     h["plan"] = pl.build(h, config.tips, posted)
@@ -734,20 +842,23 @@ def complete_plan(config, h: dict, text: str, posted: datetime, act: Optional[di
         h["run"] = pl.new_run(h["plan"])
         if run.get("allowed"):
             h["run"]["allowed"] = True
-    return "plan completed: " + " · ".join(bits) + ("" if h["plan"]["ok"] else f" · still no plan: {h['plan']['why']}")
+    return "plan completed: " + " · ".join(bits) + ("" if h["plan"]["ok"] else f" · still no plan: {h['plan']['why']}") \
+        + (f" · {typo}" if typo else "")
 
 
 def new_hint(config, conn, channel: str, post_id: int, posted: datetime, text: str, d: Optional[dict], source: str, client=None) -> dict:
     """The hint row of a decoded post: resolved to a contract, planned, tracked or not (and why)."""
     d = d or dc.decode(text, posted)
     h = {k: d.get(k) for k in ("symbol", "side", "instrument", "strike", "opt_type", "expiry", "expiry_src", "entry", "stop",
-                               "targets", "open_ended", "size_hint", "decoded", "adds")}
+                               "targets", "open_ended", "size_hint", "decoded", "adds", "stop_note")}
     h["exchange"] = tr.exchange_of(h)
     day, _ = pl.plan_day(posted, h["exchange"])
     tr.resolve(h, None, day)                           # the stored contracts only: the tracker loads a missing dump
     if source in ("live", "preview"):                  # 🔎 a level that cannot be right waits for the channel's correction
         check_level(config, h, ingest_ltp(config, h, client, posted, source))
     h["plan"] = pl.build(h, config.tips, posted)
+    if h.get("stop_note"):                             # 🛑 the call's SL on the wrong side of its entry: a typo, not applied
+        h["stop_note"] = pl.stop_typo_line(h, h["stop_note"])
     if source == "import" and day < datetime.now(IST).date():
         h.update(status="expired", tracked=False, untracked_why="history · no quotes")
     else:
@@ -770,6 +881,8 @@ def new_hint(config, conn, channel: str, post_id: int, posted: datetime, text: s
              + (f" · index {h['symbol']} read from the strike level (the post named none)" if (d.get("decoded") or {}).get("symbol") == "strike" else ""), "code")
     if (h.get("entry") or {}).get("suspect"):
         bk.event(h, posted, f"⚠ {h['entry']['suspect']} · waiting for the channel's correction · nothing arms", "code")
+    if h.get("stop_note"):
+        bk.event(h, posted, f"⚠ {h['stop_note']}", "code")
     for a in h.get("adds") or []:                       # 📏 the call's own add: always on the card, never an order by default
         bk.event(h, posted, add_line(config, a), "code")
     for k in ("taken", "tracked", "open_ended"):

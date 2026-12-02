@@ -477,7 +477,7 @@ EXIT_RE = re.compile(r"\b(exit|exited|close (it|all)|book\s*(all|full|fully|ever
                      r"square\s*off|cost\s*(?:to|2)\s*cost|cost2cost|c2c|exit near cost|"
                      r"(?<!day )(?<!market )(?<!not )closed)\b")                 # "cmp 268, cost 2 cost closed" (25 Nov): closed at cost
 # 📏 the channel's add: "ADD MORE NEAR 125" · "Add 2 lots near 660 if comes after activation" · "we will add 2 more near 125"
-ADD_LEVEL_RE = re.compile(r"\badd\s+(?:(\d+)\s*(?:-\s*\d+\s*)?(?:lots?\s*)?(?:more\s*)?|more\s*(?:(\d+)\s*lots?\s*)?)"
+ADD_LEVEL_RE = re.compile(r"\badd\s+(?:(\d+)\s*(?:-\s*\d+\s*)?(?:lots?\s*)?(?:more\s*)?(?:lots?\s*)?|more\s*(?:(\d+)\s*lots?\s*)?)"
                           r"(?:if\s+(?:it\s+)?comes?\s+)?(?:near|at|around|below|@)\s*(\d+(?:\.\d+)?)")
 ADD_ANY_RE = re.compile(r"^\W*add\b|\badd\s+(?:more|\d+\s*(?:-\s*\d+\s*)?(?:lots?|more))\b")
 ADD_COND_RE = re.compile(r"\bafter\s+(?:the\s+)?(?:breakout\s+)?activation\b|\bif\s+(?:it\s+)?comes?\s+after\s+activation\b")
@@ -490,6 +490,10 @@ DAY_CLOSE_RE = re.compile(r"\b(?:temporarily\s+)?clos(?:e|ing)\s+(?:the\s+|for\s
                           r"\bthat\s+is\s+it\s+for\s+today\b")
 
 
+# ↔ "Ce got activated , so PE trade is cancelled" / "pe cancelled" (1 Dec): an avoid for the open call of that type
+CANCEL_TYPE_RE = re.compile(r"\b(ce|pe)\s+(?:trade\s+)?(?:is\s+)?cancel+ed\b")
+# 📏 "550 active" / "near 550 active" / "550 add" / "550 activated": a figure with an activation / add word
+ADD_ACT_RE = re.compile(r"(?<![\d.])(\d+(?:\.\d+)?)\s*(?:is\s+)?(?:active|activated|add)\b")
 AVOID_RE = re.compile(r"\b(avoid|don'?t (enter|take)|not now|cancel|not\s+activ(?:e|ated))\b")
 WAIT_RE = re.compile(r"\s*wait(?:ing)?(?:\s+for\s+(?:the\s+)?(?:next|right)?\s*level(?:\s+to\s+activ(?:e|ate))?)?\W*")
 # ⏳ wait words inside a longer post ("Cmp near 550  Wait for level to cross", 30 Nov): a "cmp N" with one of these is a
@@ -532,6 +536,41 @@ def _val(v: str):
     return int(f) if f.is_integer() else f
 
 
+def stop_typo(h: dict, value, fill=None, ltp=None) -> Optional[str]:
+    """🛑 An SL on the wrong side is a typo. Before the fill: for a buy a figure at or above the entry level (above / at:
+    the level; a zone: its top, where a buy fills), for a sell at or below it (a zone: its bottom). After the fill
+    (`fill`): at or above the fill for a buy (below for a sell), unless the price (`ltp`) is past it: a stop moved
+    to cost / into profit is a trail, not a typo. "SL 540 looks wrong (above the entry 525)", else None."""
+    try:
+        v = float(value)
+    except (TypeError, ValueError):
+        return None
+    side = h.get("side")
+    if side not in ("BUY", "SELL"):
+        return None
+    sell = side == "SELL"
+    if fill is not None:
+        if ltp is not None and ((not sell and v < float(ltp)) or (sell and v > float(ltp))):
+            return None
+        name, ref = "the fill", float(fill)
+    else:
+        lvl = None if (h.get("entry") or {}).get("suspect") else entry_level(h)   # 🔎 a truncated level is no reference
+        if lvl is None:
+            return None
+        name, ref = "the entry", float(lvl)
+    if (not sell and v >= ref) or (sell and v <= ref):
+        return f"SL {fmt(v)} looks wrong ({'below' if sell else 'above'} {name} {fmt(ref)})"
+    return None
+
+
+def stop_typo_line(h: dict, note: str) -> str:
+    """The typo's line: "… · provisional stop kept · waiting for the correction" (the stop as it stands)."""
+    st = h.get("stop") or {}
+    src = stop_src(st)
+    kept = "provisional stop kept" if src == "provisional" else f"stop {fmt(st.get('value'))} kept" if src else "no stop yet"
+    return f"{note} · {kept} · waiting for the correction"
+
+
 def stop_figure(low: str):
     """The stop figure a post names ("rest sl 440", "modify SL to 230", "sl now 520"), or None."""
     for rx in STOP_RES:
@@ -563,6 +602,9 @@ def followup_action(text: str) -> dict:
         return {"action": "sl_hit"}
     if EXIT_RE.search(low):
         return {"action": "exit"}
+    cx = CANCEL_TYPE_RE.search(low)
+    if cx:                                              # "Ce got activated , so PE trade is cancelled": the PE avoided
+        return {"action": "avoid", "opt_type": cx.group(1).upper()}
     cost = bool(re.search(r"\bcost\b", low))
     fig = stop_figure(low)
     trail = bool(re.search(r"\b(trail|trailing)\b", low))

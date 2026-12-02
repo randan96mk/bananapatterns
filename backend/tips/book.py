@@ -21,7 +21,8 @@ logger = setup_logger("tips")
 JSON_COLS = ("entry", "stop", "targets", "size_hint", "decoded", "plan", "events", "run", "pos", "score", "kite", "shot", "facts", "adds")
 SAVE_COLS = ("symbol", "side", "instrument", "strike", "opt_type", "expiry", "expiry_src", "tradingsymbol", "exchange",
              "lot_size", "entry", "stop", "targets", "open_ended", "size_hint", "decoded", "plan", "status", "ended", "taken",
-             "lots", "entry_px", "exit_px", "pnl", "events", "tracked", "untracked_why", "run", "pos", "score", "adds")
+             "lots", "entry_px", "exit_px", "pnl", "events", "tracked", "untracked_why", "run", "pos", "score", "adds", "either",
+             "stop_note")
 # `kite` (the hint's Kite legs) is loaded with the hint but written only by backend/tips/kite_orders.py (its own UPDATE), so
 # the quotes poll saving a hint never overwrites a leg the order sync just wrote. `shot` (📷 the screenshot's facts) the same:
 # written only by backend/tips/vision.py's save_shot.
@@ -777,6 +778,46 @@ def pause(config, hid: int, on: bool = True, who: str = "page", now: Optional[da
 
 # --- the channel's follow-ups -----------------------------------------------------------------------------------------------
 
+NOT_TAKEN = "not taken"
+EITHER_WHY = "the other call activated first"
+
+
+def filled(h: dict) -> bool:
+    """The entry filled for us: a paper position open / closed, or a Kite entry entered / closed."""
+    pos = h.get("pos") or {}
+    k = h.get("kite") if isinstance(h.get("kite"), dict) else {}
+    return (bool(h.get("taken")) and pos.get("state") in ("open", "closed")) or (k.get("state") or "none") in ("entered", "closed")
+
+
+def unfilled(h: dict) -> bool:
+    """Open, never filled for us, the record run not at its level either (nor let in at the market by the channel's
+    "active"): the channel's close ends it."""
+    run = h.get("run") or {}
+    e = (h.get("plan") or {}).get("entry") or h.get("entry") or {}
+    level = e.get("mode") in ("above", "below") and not pl.is_spot(e) and e.get("lo") is not None
+    if (run.get("allowed") and not level) or run.get("channel_targets"):
+        return False                                    # "active" at the market (fills on the next quote) / the channel's
+                                                        # own target done: its "book full" then books a live call
+    return h.get("status") not in ("closed", "expired", "skipped") and not filled(h) and run.get("state") in (None, "waiting")
+
+
+def close_not_taken(h: dict, now: datetime, why: str = NOT_TAKEN) -> str:
+    """The channel ends a call we never filled ("sl hit" / "this trade is closed" / "book all qty near 579" / the other
+    call of an either-or filled): the record run closed (why "closed by the channel · <why>"), an armed paper take
+    cancelled, status closed (nothing arms). The line. The Kite side (an armed entry disarmed) is the caller's."""
+    w = f"closed by the channel · {why}"
+    run = h.get("run") or pl.new_run(h.get("plan") or {"stop": {}})
+    run.update(state="closed", end="channel_exit", why=w, exit_t=now.isoformat(timespec="seconds"))
+    h["run"] = run
+    pos = h.get("pos") if h.get("taken") else None
+    if pos and pos.get("state") == "armed":
+        pos["run"].update(state="closed", end="channel_exit")
+        pos.update(state="closed", ended="channel_exit")
+    line = f"{w} · nothing arms"
+    refresh(h)
+    return line
+
+
 def channel_action(config, h: dict, act: dict, text: str, now: datetime, ltp: Optional[float] = None, conn=None) -> str:
     """Apply a follow-up to the hint (record run: avoid / active; the position: exit, SL hit, SL change, trail, partial
     booking when auto_follow_channel_exit is on and you have not overridden). Returns the line after the quote."""
@@ -786,7 +827,14 @@ def channel_action(config, h: dict, act: dict, text: str, now: datetime, ltp: Op
     auto = bool(config.tips.auto_follow_channel_exit) and pos is not None and not pos.get("override")
     ltp = ltp if ltp is not None else (run or {}).get("last_ltp")
     out = ""
-    if a == "avoid":
+    if str((run or {}).get("why") or "").startswith("closed by the channel") and h.get("status") == "closed" \
+            and a in ("active", "exit", "sl_hit", "avoid", "wait"):
+        out = "noted (closed)"                              # a later "cmp 579" / "active" on a call the channel ended
+    elif a in ("exit", "sl_hit") and unfilled(h):
+        out = close_not_taken(h, now)                       # 1 Dec: "this trade is closed" on a call never filled
+    elif a == "active" and act.get("add_level") is not None:
+        out = f"the add's activation near {pl.fmt(act['add_level'])}"
+    elif a == "avoid":
         # ⏸ every not-taken state: waiting, allowed ("active" said earlier) or level reached on the record run; never
         # a paper position that is open (the Kite side disarms an unfilled entry: kite_auto)
         if pos is not None and pos.get("state") == "open":
@@ -817,6 +865,8 @@ def channel_action(config, h: dict, act: dict, text: str, now: datetime, ltp: Op
         else:
             out = "entry allowed at the market" if run and run.get("state") == "waiting" else "noted"
     elif a == "targets":
+        if run is not None:
+            run["channel_targets"] = True               # the channel's call is live and in profit (never "not taken")
         hits = len(((pos or {}).get("run") or run or {}).get("hits") or [])
         tg = (h.get("plan") or {}).get("targets") or []
         bits = [f"T{i + 1} {pl.fmt(t)} ✓" for i, t in enumerate(tg[:hits])]
