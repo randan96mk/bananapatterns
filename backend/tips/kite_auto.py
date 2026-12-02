@@ -329,7 +329,11 @@ def on_followup(config, client, hid: int, act: dict, text: str, now: Optional[da
             if act.get("size_lots"):                    # 📏 "2 lots\n\nAdd 2 lots near 700": the size first, then the add
                 _on_size(config, cl, h, {"lots": act["size_lots"]}, now)
                 h = bk.load(hid) or h
+            if act.get("kept"):                         # 📏 kept on the call before the fill: armed (opt-in) when it fills
+                return None
             return _on_add(config, cl, h, act, quote, now, notify)
+        if a == "active" and act.get("add") and k["state"] == "entered" and not isinstance(k.get("add"), dict):
+            return _on_add(config, cl, h, {"action": "add", **act["add"]}, quote, now, notify)   # 📏 "550 active": the add's activation
         sized = _on_size(config, cl, h, act, now) if a in ("size", "active") and act.get("lots") and not act.get("matched") else None
         if a == "size":
             return sized
@@ -339,7 +343,8 @@ def on_followup(config, client, hid: int, act: dict, text: str, now: Optional[da
                 return ln
         if k["state"] in ko.ARMED:
             if a in ("avoid", "sl_hit", "exit"):
-                ko.disarm(config, cl, h, now, f'the channel: "{quote}"', notify)
+                why = str((h.get("run") or {}).get("why") or "")
+                ko.disarm(config, cl, h, now, why if why.startswith("closed by the channel") and a != "avoid" else f'the channel: "{quote}"', notify)
                 return "unfilled entry cancelled"
             if a == "active":
                 try:
@@ -368,6 +373,43 @@ def on_followup(config, client, hid: int, act: dict, text: str, now: Optional[da
         except TipsError as exc:
             _line(config, h, now, f'auto: the channel "{quote}" · not followed: {exc}', notify, "fail")
             return f"not followed: {exc}"
+
+
+def close_unfilled(config, client, hid: int, now: datetime, why: str = bk.NOT_TAKEN, notify: bool = True) -> Optional[str]:
+    """The channel's close of a call we never filled (book.close_not_taken): an armed Kite entry disarmed first (Kite
+    first, then the hint in one transaction), one Telegram line. The line, or None (filled / over / no such hint)."""
+    with ko._LOCK:
+        h = bk.load(hid)
+        if not h or not bk.unfilled(h):
+            return None
+        k = ko.kstate(h)
+        w = f"closed by the channel · {why}"
+        if k["state"] in ko.ARMED:
+            ko.disarm(config, ko.sim() if k.get("dry") else client, h, now, w, notify)
+        box = {}
+
+        def fn(x: dict) -> None:
+            if bk.unfilled(x):
+                box["line"] = bk.close_not_taken(x, now, why)
+                bk.event(x, now, box["line"], "code")
+        bk._rmw(hid, fn)
+    line = box.get("line")
+    if line and notify:
+        bk.push(config, f"tips|closed|{hid}|{now.isoformat(timespec='seconds')}", f"💡 #{hid} · {line}")
+    return line
+
+
+def close_other(config, client, hid: int, now: datetime, notify: bool = True) -> Optional[str]:
+    """↔ #hid filled: the other call of its either-or pair (h["either"]) is closed (why "the other call activated first")."""
+    h = bk.load(hid)
+    other = (h or {}).get("either")
+    if not other:
+        return None
+    try:
+        return close_unfilled(config, client, int(other), now, bk.EITHER_WHY, notify)
+    except Exception:
+        logger.exception("Tips: the other call of #%s not closed", hid)
+        return None
 
 
 def _on_add(config, cl, h: dict, act: dict, quote: str, now: datetime, notify: bool) -> str:

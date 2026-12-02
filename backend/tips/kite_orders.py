@@ -1593,6 +1593,9 @@ def sync(config, client, now: Optional[datetime] = None, notify: bool = True) ->
                 out["lines"].append(ln)
                 if notify:
                     _push(config, f"tips|kite|{hid}|{now.isoformat(timespec='seconds')}|{i}", ln)
+            if h.get("either") and any(r["leg"] == "entry" and r["status"] == "complete" for r in rs):
+                from backend.tips import kite_auto as ka       # ↔ the first of an either-or pair filled: the other closed
+                ka.close_other(config, client, hid, now, notify)
     with get_db() as conn:
         set_setting(conn, SYNC_KEY, now.isoformat(timespec="seconds"))
     return out
@@ -1660,11 +1663,16 @@ def _apply(config, client, h: dict, rs: list[dict], now: datetime) -> list[str]:
             lot_n = fq // (int(h.get("lot_size") or 0) or 1)
             text = f"{P}#{hid} entry filled {pl.fmt(fpx)} ×{fq} ({lot_n} lot{'s' if lot_n != 1 else ''})"
             if k.get("auto_rest") and not killed():
-                s = _try(_place_stop, config, client, h, now, "app")
+                trig = k.get("stop_px") if k.get("stop_px") is not None else premium_stop(h)
+                wrong = trig is not None and fpx is not None and \
+                    ((float(trig) >= float(fpx)) if _sign(h) > 0 else (float(trig) <= float(fpx)))
+                s = None if wrong else _try(_place_stop, config, client, h, now, "app")
                 if s:
                     text += f" · SL {pl.fmt(s['trigger'])} placed"
                 elif premium_stop(h) is None:
                     text += " · spot stop: watched by the app, exit by hand"
+                elif fpx is not None:                   # 🛑 a fill never sits without a stop: the provisional at once
+                    text += " · " + _provisional_on_fill(config, client, h, float(fpx), trig, wrong, now)
                 tg = (h.get("plan") or {}).get("targets") or []
                 if tg:
                     text += f" · T1 {pl.fmt(tg[0])} watched by the app"
@@ -1971,6 +1979,36 @@ def fresh_ltp(h: dict, client, now: datetime) -> Optional[float]:
     if r:
         return float(r[1])
     return bk.last_ltp(h)
+
+
+def _provisional_on_fill(config, client, h: dict, fpx: float, trig, wrong: bool, now: datetime) -> str:
+    """The stop on the fill was refused by Kite (or sits on the wrong side of the fill): the provisional stop
+    (kite_default_stop %, 25 when it is 0) under the fill for a buy, over it for a sell, placed at once; the hint's stop
+    becomes that value (src provisional) so the channel's SL replaces it. The line part."""
+    k = kstate(h)
+    pct = int(getattr(config.tips, "kite_default_stop", 0) or 0) or 25
+    pv = _tick(fpx * (1 - pct / 100) if _sign(h) > 0 else fpx * (1 + pct / 100))
+    why = f"stop {pl.fmt(trig)} on the wrong side of the fill {pl.fmt(fpx)}" if wrong else f"stop {pl.fmt(trig)} refused by Kite"
+    old = k.get("stop_px")
+    k["stop_px"] = pv
+    try:
+        r = _place_stop(config, client, h, now, "app")
+    except TipsError as exc:
+        k["stop_px"] = old
+        return f"{why} · provisional stop {pl.fmt(pv)} refused too: {str(exc)[:80]}"
+    line = f"{why} · provisional stop {pl.fmt(r['trigger'])} placed ({'−' if _sign(h) > 0 else '+'}{pct} %) · your call to move it"
+
+    def fn(x: dict) -> None:
+        bk._stop_change(x, pv, "provisional", now)
+        x["stop"]["pct"] = pct
+        bk._apply_stop(config, x, pv, force=False)
+        bk.event(x, now, f"Kite: {line}", "code")
+    try:
+        fn(h)
+        bk._rmw(h["id"], fn)
+    except Exception:
+        logger.exception("Tips: the provisional stop on the fill not written to #%s", h.get("id"))
+    return line
 
 
 def _no_stop(config, h: dict, now: datetime, why: str) -> str:

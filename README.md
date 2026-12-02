@@ -2520,6 +2520,17 @@ and in Telegram (`tip N`, the new-hint line's "now …", the Kite "unfilled entr
   month for the symbol (the card: "Tue 25 Nov · monthly"); a follow-up "buy 2 lots here" / "2 lots here" = active with
   the size, "2-2 lots" = the size (re-plans an armed entry in post mode; after the fill: logged only); "book 156 full",
   "book full at 156", "Der can book 156 full" = exit (full); "book part at 500" stays a part.
+- **1–2 Dec replay fixes**: an exit / result post ("sl hit", "this trade is closed", "exit near cmp 70", "book all qty
+  near 579", "we exited") on a call we never filled closes it ("closed by the channel · not taken · nothing arms"; an
+  armed Kite entry is cancelled; a later "cmp N" / "active" on it is "noted (closed)"). "Take whichever activates first"
+  pairs the two newest open calls (within 10 min): the first to fill (paper or Kite) closes the other ("the other call
+  activated first"); "Ce got activated, so PE trade is cancelled" / "pe cancelled" avoids the newest open call of that
+  type. An add posted before the fill is kept on the call (`h["adds"]`, armed at its level on the fill with
+  `kite_follow_adds`); "550 active" / "550 add" at a kept add's level (± 2 %) after the fill is that add's activation. An
+  SL on the wrong side of the entry (a buy: at or above the level, a zone's top; after the fill: at or above the fill
+  while the price is not past it) is a typo: not applied, "SL 540 looks wrong (above the entry 525) · provisional stop
+  kept · waiting for the correction". A stop Kite refuses on the fill is replaced at once by the provisional one
+  (`kite_default_stop` %, 25 when off) under the fill, which the channel's SL then replaces. Tests: `tests/test_tips_seven.py`.
 
 **Tests**: `tests/test_tips_sizing.py` (the modes, the guard and Take 1 lot, the settings check, half vs one with 2/3/4
 lots, the paper book, the size cell, the Telegram lines, the adds off / on / refused / filled / one only / cancelled /

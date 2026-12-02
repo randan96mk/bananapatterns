@@ -278,7 +278,7 @@ def test_auto_guards_log_once_per_cause_and_never_average(pushed):
     post(c, w, s, 2, "13:55", "ADD MORE IF COMES NEAR 340")
     post(c, w, s, 3, "13:56", "add 5 lots at 560 cmp")
     assert len([r for r in ko.rows_for(hid) if r["leg"] == "entry"]) == 1
-    assert sum("add-on ignored (never averaged)" in x["text"] for x in bk.load(hid)["kite"]["log"]) == 2
+    assert [a["level"] for a in bk.load(hid)["adds"]] == [340, 560]           # 📏 kept on the call before the fill (never an order)
     from backend.database.models import get_db
     with get_db() as conn:
         assert conn.execute("SELECT COUNT(*) FROM tips_hints").fetchone()[0] == 1      # an add-on is never a new hint

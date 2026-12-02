@@ -315,6 +315,7 @@ def poll(config, client, now: Optional[datetime] = None) -> dict:
             q = {}
     t = now.isoformat(timespec="seconds")
     n_ev, quoted, lines = 0, 0, []
+    paper_filled: list = []
     with get_db() as conn:
         for h in hs:
             plan = h.get("plan")
@@ -361,6 +362,8 @@ def poll(config, client, now: Optional[datetime] = None) -> dict:
             if pos and pos.get("state") in ("armed", "open"):
                 pos["run"]["last_ltp"] = ltp if ltp is not None else pos["run"].get("last_ltp")
                 pevs = pl.step(pos["run"], plan, ltp, now, s15, spot)
+                if h.get("either") and any(e["kind"] == "fill" for e in pevs):
+                    paper_filled.append(h["id"])        # ↔ the first of an either-or pair filled: the other closed after
                 for ln in bk._apply(h, pevs, now, "code", conn):
                     lines.append((f"tips|pos|{h['id']}|{len(h['events'])}", _line(h, ln, now)))
             bk.refresh(h)
@@ -379,6 +382,9 @@ def poll(config, client, now: Optional[datetime] = None) -> dict:
             bid, ask = fx.depth(q[qk])
             fx.write_tick(conn, h["id"], t, ltp, spot, bid, ask, bool((h.get("kite") or {}).get("dry")))
             quoted += 1
+    for hid in paper_filled:
+        from backend.tips import kite_auto as ka
+        ka.close_other(config, client, hid, now)
     for h in kh:                                # the trade facts, live while open, final at the close
         try:
             fx.refresh(bk.load(h["id"]) or h, now)
