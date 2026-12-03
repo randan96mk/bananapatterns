@@ -2463,6 +2463,37 @@ and in Telegram (`tip N`, the new-hint line's "now …", the Kite "unfilled entr
   close the runner like any open quantity; targets past T3 stay paper-only.
 
 
+### 📡 Tips · the Kite WebSocket quote stream (`tips.quote_stream`, ON by default)
+
+`backend/tips/stream.py`; Settings › tips `quote_stream` (default **true**) and `stream_max` (default 200 instruments,
+1 … 3000). Off: the Stream object is never created and the open hints are quoted by the 5 s poll only, exactly as before.
+On: one Kite WebSocket for the app feeds the open hints' premiums (and their index, which covers an `armed_watch` cross)
+into the poll's own plan step (`track.step_hint`) within about ¼ s.
+
+- **When it runs.** A supervisor thread (`tips-stream`, every 5 s or when a Kite login / logout / Settings save pokes it)
+  opens `KiteTicker(reconnect=True, reconnect_max_delay=60)` while the setting is on, the Kite token is valid and the
+  session of a tracked hint's exchange is open; it closes it at the 6 AM token expiry, a logout, the close or the setting
+  off, and reopens it on a new token. When Kite gives up reconnecting the stream is "poll" and retries after 5 s,
+  doubling to 5 min. `KiteTicker.stop()` is never called (it would stop Twisted's reactor for the whole process).
+- **What it subscribes.** The poll's own selectors (hints with a plan whose record or paper position still runs, hints
+  on Kite and 10 min after their close) and each hint's index, mapped to tokens via `tips_instruments` / `instruments`
+  (else the last REST quote's token). `full` mode for the Kite tick-store hints (bid / ask), `ltp` for the rest. Over
+  `stream_max` a hint simply stays on the poll (Kite hints are subscribed first).
+- **What a tick does.** The reactor thread only keeps the latest price per token; a worker (`tips-stream-eval`) evaluates
+  each touched hint at most every 250 ms, reloading it under `track._STEP_LOCK` in one transaction per drain, writing
+  at most one `tips_quotes` / `tips_ticks` row per hint per second. It never takes the Kite order lock; nothing in the
+  order path waits on it (the Syncer's target watch and `armed_watch` just read fresher quotes).
+- **The fallback.** The poll skips a hint the stream evaluated in the last 5 s and quotes it again within one pass when
+  its ticks stop, so a dropped socket costs at most one poll cycle.
+- **Where it shows.** The Tips bar chip ("quotes: stream · N instruments · last tick 0.3 s ago" / "quotes: poll every 5 s
+  · why"), each open card ("quotes: stream · 0.3 s"), System › Health `tips_stream`; `GET /api/tips` `quote_stream`.
+- **Limits.** Kite allows 3 WebSockets per API key (3000 instruments each). This uses one per app; a second app process
+  (another uvicorn worker, a second copy) sees the lease (`tips.stream.lease`) and stays on the poll.
+- **Rollout.** Deploy with it off (identical behaviour), switch it on for one market day and compare `tips_quotes` gaps,
+  how often the poll takes over, `fresh_ltp` REST calls and fill / stop times; switch it off if anything looks wrong.
+  Tests: `tests/test_tips_stream.py`.
+
+
 ### 📏 Tips sizing · post / fixed / risk, the per-trade risk guard, the book part size, the channel's adds (opt-in)
 
 `backend/tips/sizing.py`; Settings › tips. The defaults reproduce the earlier behaviour exactly: `kite_size_mode` post,

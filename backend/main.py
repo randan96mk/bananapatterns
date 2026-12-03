@@ -97,6 +97,12 @@ async def lifespan(app: FastAPI):
         bot.start()                       # Telegram /login and /status
         state.tips_tracker.start()        # 💡 Tips: quotes every 5 s while a hint is open or waiting
         state.tips_kite.start()           # ⚡ Tips → Kite orders: the order sync every 10 s while an order of ours works
+        state.tips_stream_ok = True       # 📡 Tips: the Kite WebSocket quote stream, only with tips.quote_stream on (off by default)
+        try:
+            from backend.tips import stream as tips_stream
+            tips_stream.ensure(state)
+        except Exception:
+            logger.exception("Tips quote stream start failed")
         try:                              # 📈 the market read: the candle model worker (its own process) + the index loop
             from backend.market import reads as market_reads
             state.market = market_reads.MarketService(state)
@@ -115,6 +121,8 @@ async def lifespan(app: FastAPI):
     bot.stop()
     state.tips_tracker.stop()
     state.tips_kite.stop()
+    if getattr(state, "tips_stream", None) is not None:
+        state.tips_stream.stop()          # 📡 close() only: the reactor is never stopped
     if getattr(state, "market", None) is not None:
         state.market.stop()
     if getattr(state, "crypto", None) is not None:

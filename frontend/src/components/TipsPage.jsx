@@ -921,6 +921,7 @@ function HintCard({ h, defLots, onDone, kinfo, onCompact }) {
       {endBits.length > 0 && <Tag c={kind === 'won' ? 'ok' : kind === 'lost' ? 'bad' : 'a'} title={endBits.join(' · ')}>{endBits.join(' · ')}</Tag>}
       {S?.why && !endBits.length && kind !== 'live' && <span className="why" title={S.why}>{S.why}</span>}
       {h?.tracked === false && <Tag c="bad" title="no quotes for this instrument: it is not scored">{h.untracked_why || 'untracked · log in'}</Tag>}
+      {h?.quotes && open && <Tag c={h.quotes.via === 'stream' ? 'ok' : ''} title="📡 where this card's quotes come from: the Kite stream, or the 5 s poll (its fallback)">{h.quotes.text}</Tag>}
       {symInferred && <Tag c="w" title="the post named no index: it was read from the strike level · set it by hand if the screenshot says otherwise">index from strike</Tag>}
       {h?.kite?.needs_activation && open && <Tag c="w" title="wait words and no level: the entry waits for the channel's active / activated">needs activation</Tag>}
       {h?.kite?.auto && <Tag c={h.kite.auto.state === 'not_armed' ? 'bad' : h.kite.auto.state === 'waiting' ? 'w' : 'ok'} title={h.kite.auto.text}><span className="tp-adot">●</span> {h.kite.auto.text}</Tag>}
@@ -1331,6 +1332,7 @@ export default function TipsPage() {
       <Chip dot={st[0]} title={[reader.account_masked ? `account ${reader.account_masked}` : '', reader.reason ? `why: ${reader.reason}` : ''].filter(Boolean).join(' · ') || undefined}>{st[1]}{reader.state !== 'live' && reader.reason ? <> · <span className="down">{String(reader.reason).slice(0, 90)}</span></> : ''}{reader.last_post_at ? <> · last post {when(reader.last_post_at)}</> : ''}</Chip>
       {isNum(capital) && <Chip>paper book <b>{inr(Number(capital))}</b> · separate</Chip>}
       <Chip>not linked to any strategy · you decide every take</Chip>
+      {data.quote_stream && <Chip dot={data.quote_stream.state === 'stream' ? 'ok' : data.quote_stream.wanted ? 'warn' : ''} title={`📡 the Kite quote stream (Settings › tips › quote_stream) · ${px(data.quote_stream.reconnects)} reconnects · the 5 s poll covers anything it misses`}>{data.quote_stream.text}</Chip>}
       {settings.relay && relayN > 0 && <Chip title="every new post forwarded as-is from your Telegram account (Settings › tips)">↗ relay on · {relayN} {relayN === 1 ? 'person' : 'people'}{isNum(reader.relayed_today) ? ` · ${px(reader.relayed_today)} sent today` : ''}</Chip>}
     </Head>
     <KiteBar k={{ ...(data.kite || {}), ...(kd || {}) }} onDone={reload} toOrders={() => document.getElementById('tp-kite-orders')?.scrollIntoView({ behavior: 'smooth', block: 'start' })}
