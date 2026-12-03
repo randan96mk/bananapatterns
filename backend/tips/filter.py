@@ -33,7 +33,7 @@ FOLLOW_CODE = re.compile(r"\b(sl|stop\s*loss)\b.*\b(hit|modif|chang|trail)|\b(ta
                          r"\bexit|\bbook|\bcost\b|\bactiv(e|ated)\b|\btriggered\b|\bentry done\b|\btsl\b|\bnpnl\b|\bcmp\b|\btrail|\bavoid\b|"
                          r"\b(sl|stop\s*loss|stoploss)\s*[:\-]?\s*\d|\b(tgt|target|tg)s?\s*[:\-]?\s*\d{2,}|\badd more\b|\bcentury\b|\bdone\b|"
                          r"\b\d+(\.\d+)?\s*(\+|to\b)|^\s*\d+(\.\d+)?\s*\W*$|"
-                         r"\bwait\b|\bpart(ly)?\b|"
+                         r"\bwait\b|\bpart(ly)?\b|\b(?:buy|enter|go\s+long)\s+now\b|"
                          r"\badd\s+(?:\d+\s*(?:lots?\s*)?)?more\b|\badd\s+\d+\s*lots?\b|\b\d{1,2}\s*(?:-\s*\d{1,2}\s*)?lots?\b|"   # 📏 23 Nov: adds / sizes
                          r"\b(rest|revise|revised)\s*(sl|stop\s*loss|stoploss)\b|\b(t?sl|stop\s*loss|stoploss)\s*(now|gone)\b", re.I | re.S)
 SYSTEM = ("You sort posts from a Telegram trading channel. Reply with JSON only: {\"kind\": \"hint\" | \"follow_up\" | "
@@ -352,6 +352,8 @@ def strong_kind(text: str) -> Optional[str]:
         return "wait"                                   # ⏳ "Cmp near 550  Wait for level to cross" (30 Nov): never an activation
     if S_ACTIVE.search(low) and len(re.findall(r"\w+", low)) <= 6:
         return "active"
+    if pl.BUY_NOW_RE.search(low) and len(re.findall(r"\w+", low)) <= 12:
+        return "active"                                 # 🟢 "BUY KIYA .. IF NOT, BUY NOW" / "enter now": an explicit activation
     if pl.WAIT_RE.fullmatch(low):
         return "wait"
     return None

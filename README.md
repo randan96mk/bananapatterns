@@ -2183,8 +2183,8 @@ never averages, never re-enters after a stop, and stops for the day at the loss 
 - **The level is the trigger.** An entry with a level is never sent at market at once: a premium "above X" buy (a
   "below X" sell) rests on Kite as an `SL` with trigger X (and a limit past it); "at X" / a zone rests as a `LIMIT` (the zone's top for a
   buy, its bottom for a sell); an index level cannot rest on Kite, so the app arms it (`armed_watch`) and buys at
-  `MARKET` when the index quote (the tracker's spot) crosses it. A premium level already passed by up to 10 % goes at
-  market; further than that it is not chased. **Activation words never gate an entry that has a level** ("ONLY ABOVE
+  `MARKET` when the index quote (the tracker's spot) crosses it. A premium level already passed by up to
+  `kite_chase_pct` (3 %) goes at market; further than that it is not chased. **Activation words never gate an entry that has a level** ("ONLY ABOVE
   370 … WAIT FOR ACTIVATION" rests an SL at 370; the words are logged). Wait words with no level (an at / zone /
   market entry) arm it (`armed_wait`): nothing is sent until the channel says active / activated / enter now, or you
   press **Send now…**. "activated" before a resting level order fills cancels it and sends `MARKET`; after the fill it
@@ -2208,7 +2208,7 @@ never averages, never re-enters after a stop, and stops for the day at the loss 
   open: `kite_auto_book_part`). One Telegram line each. In click mode these stay informational. Never averages.
   A premium above / below entry is planned on a fresh Kite quote, and an SL trigger Kite refuses because the premium
   already trades past it ("…higher than the last traded price (670.30)") is re-planned once at Kite's price: within
-  `CHASE_MAX` (10 %) it goes at `MARKET` in the same step (the failed row kept), past it the usual "not chased" refusal
+  `kite_chase_pct` (3 %) it goes at `MARKET` in the same step (the failed row kept), past it the usual "not chased" refusal
   (click and auto alike). A refusal is not final in auto: an order Kite never accepted does not count as the hint's one
   entry, so the next pass at least 20 s later (or the channel's "active") arms it again, Telegram saying "refused" once.
 - **A fresh call on a contract traded earlier today** (`kite_reenter`, default `new call`): once the earlier position is
@@ -2571,6 +2571,19 @@ into the poll's own plan step (`track.step_hint`) within about ¼ s.
   activation)". Targets posted out of order ("TGT 695/640/690" on a buy) are sorted in the trade's direction, the posted
   order kept in `h["targets_posted"]` and noted ("targets re-ordered (posted 695/640/690)"). Tests:
   `tests/test_tips_rangeadd.py`.
+- **Six execution rules (1–3 Dec review)**: the chase cap is a setting, `kite_chase_pct` (default 3 %, 0.5 … 20; was a
+  fixed 10 %): a premium level already passed by more is refused ("already 3.7 % past the level 575 (now 596) · not
+  chased"), and the channel's "active" at market obeys the same cap (`CHASE_MAX` stays the fallback without a config).
+  A numeric trailing stop ("tsl at 569", "All keep tsl at 569", "trail sl to 569", "tsl now 569") is a stop through
+  the usual path (the Kite SL modified when filled, the plan's stop when not) and never loosens it ("tsl 569 under the
+  stop 580 · kept"); "tsl at cost" is unchanged. "buy now" / "buy kiya .. if not, buy now" / "enter now" / "take it now"
+  / "go long now" is an explicit activation (a question alone is not). `kite_follow_style` (default `part_trail`) picks
+  the branch of a "DEFENSIVE TRADERS: … AGGRESSIVE TRADERS: …" / "book part … rest trail" post: `defensive` (as read
+  before), `aggressive` (book part, the rest trails at NPNL / cost), `part_trail` (book part by `kite_book_part`, the rest
+  trails at cost); a plain "book full" / "exit" always exits, and the card log says "followed the <style> branch". When
+  auto cuts the channel's lots to the cap, the card log, the hint push and the armed line say "channel 6 lots · taken 2
+  (cap kite_max_lots 2)". After the sort, a target on the wrong side of the entry is dropped alone ("T1 640 under the
+  entry 652 · dropped"); none left = no targets (a manual take is still allowed). Tests: `tests/test_tips_rules.py`.
 
 **Tests**: `tests/test_tips_sizing.py` (the modes, the guard and Take 1 lot, the settings check, half vs one with 2/3/4
 lots, the paper book, the size cell, the Telegram lines, the adds off / on / refused / filled / one only / cancelled /

@@ -572,6 +572,10 @@ class TipsConfig:
     kite_exit_on_not_active: bool = False  # ⏏ opt-in: "not active" / "avoid" right after a fill the channel's "active" sent at
                                            # MARKET → exit at market (never a level fill)
     kite_exit_on_not_active_min: int = 10  # ... only within this many minutes of that fill (1 … 30)
+    kite_chase_pct: float = 3.0            # 🏃 a level already passed by more than this % is not chased at market (0.5 … 20);
+                                           # the channel's "active" at market obeys it too (1 Dec: entries 3–4 % past the level)
+    kite_follow_style: str = "part_trail"  # 📚 a post that splits advice ("DEFENSIVE TRADERS: … AGGRESSIVE TRADERS: …" / "book
+                                           # part … rest trail"): defensive | aggressive | part_trail (book part, the rest trails at cost)
     # 📷 the channel's screenshots read on this server (RapidOCR): off = no download, no read. Images kept 2 days at most.
     vision: bool = False
     vision_mode: str = "report"            # report = a strike mismatch is shown and pushed | check = auto also holds / cancels
@@ -594,6 +598,7 @@ class TipsConfig:
 TIPS_KITE_MODES = ("off", "dry", "click", "auto")
 TIPS_KITE_PRODUCTS = ("NRML", "MIS")
 TIPS_KITE_SIZE_MODES = ("post", "fixed", "risk")
+TIPS_FOLLOW_STYLES = ("defensive", "aggressive", "part_trail")
 
 
 def _hhmm_ok(v) -> bool:
@@ -692,6 +697,11 @@ def check_tips(sec: "TipsConfig") -> None:
     if not (1 <= int(getattr(sec, "kite_exit_on_not_active_min", 10)) <= 30):
         raise ValueError("kite_exit_on_not_active_min must be 1 … 30 (minutes)")
     sec.kite_exit_on_not_active_min = int(getattr(sec, "kite_exit_on_not_active_min", 10))
+    if not (0.5 <= float(getattr(sec, "kite_chase_pct", 3.0)) <= 20):
+        raise ValueError("kite_chase_pct must be 0.5 … 20 (%)")
+    sec.kite_chase_pct = float(getattr(sec, "kite_chase_pct", 3.0))
+    if getattr(sec, "kite_follow_style", "part_trail") not in TIPS_FOLLOW_STYLES:
+        raise ValueError("kite_follow_style must be defensive, aggressive or part_trail")
     if not (1 <= int(getattr(sec, "stream_max", 200)) <= 3000):
         raise ValueError("stream_max must be 1 … 3000 (instruments on the quote stream)")
     sec.stream_max = int(getattr(sec, "stream_max", 200))

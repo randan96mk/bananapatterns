@@ -188,6 +188,21 @@ def stop_text(s: dict) -> str:
     return "stop missing"
 
 
+def wrong_side_targets(tg: list, side: Optional[str], ref) -> tuple[list, Optional[str]]:
+    """🎯 After the sort: a target on the wrong side of the entry `ref` (≤ it for a BUY, ≥ it for a SELL) is dropped,
+    the rest stay. (the kept list, the note "T1 640 under the entry 652 · dropped" | None). No side / no ref: unchanged."""
+    if side not in ("BUY", "SELL") or not ref or not tg:
+        return list(tg or []), None
+    r = float(ref)
+    sell = side == "SELL"
+    bad = [(i, t) for i, t in enumerate(tg) if t is not None and ((float(t) >= r) if sell else (float(t) <= r))]
+    if not bad:
+        return list(tg), None
+    keep = [t for i, t in enumerate(tg) if i not in {j for j, _ in bad}]
+    names = ", ".join(f"T{i + 1} {fmt(t)}" for i, t in bad)
+    return keep, f"{names} {'over' if sell else 'under'} the entry {fmt(r)} · dropped"
+
+
 def targets_text(tg: list, open_ended: bool) -> str:
     if not tg:
         return "no target"
@@ -472,6 +487,9 @@ STOP_RES = (
                + r"|\b(?:sl|stop\s*loss)\s*(?:modified|changed|moved|revised)\s*(?:to|at)?\s*" + _NUM),
     REST_STOP_RE,
 )
+# 🪜 a numeric trailing stop: "tsl at 569" · "keep tsl at 569" · "all keep tsl at 569" · "tsl 569" · "trail sl to 569" ·
+# "tsl now 569" → a stop (trail) through the usual stop path; "tsl at cost" stays a trail to cost
+TSL_RE = re.compile(r"\b(?:tsl|trail(?:ing)?\s*(?:the\s*)?(?:sl|stop\s*loss|stoploss))\s*(?:is\s*)?(?:now\s*)?(?:to|at|@|:|-)?\s*(\d{2,}(?:\.\d+)?)\b")
 EXIT_RE = re.compile(r"\b(exit|exited|close (it|all)|book\s*(all|full|fully|everything|entire|complete|profits?(\s*fully)?)|"
                      r"book\s*(?:at\s*)?\d+(?:\.\d+)?\s*(?:full|fully)|"            # "Der can book 156 full" (23 Nov): the whole position
                      r"square\s*off|cost\s*(?:to|2)\s*cost|cost2cost|c2c|exit near cost|"
@@ -502,6 +520,9 @@ WAIT_RE = re.compile(r"\s*wait(?:ing)?(?:\s+for\s+(?:the\s+)?(?:next|right)?\s*l
 # wait, never an activation (plan.followup_action and filter.strong_kind share it)
 WAIT_WORDS = re.compile(r"\bwait(?:ing)?\b|\bto cross\b|\bif (?:it )?sustains?\b|\babove .* (?:only|then)\b|\bnot yet\b|\bhold on\b")
 ACTIVE_WORDS = re.compile(r"(?<!not )\b(active|activated|triggered|start taking|enter now|entry done|take it)\b")
+# 🟢 "buy now" / "buy kiya .. if not, buy now" / "enter now" / "take it now" / "go long now": an explicit activation (never
+# from_cmp); a question ("buy now?") is not one
+BUY_NOW_RE = re.compile(r"(?<!not )(?<!don't )\b(?:buy|enter|take\s+it|go\s+long)\s+now\b(?!\s*\?)")
 
 
 def add_of(text: str, side: Optional[str] = None) -> Optional[dict]:
@@ -624,7 +645,12 @@ def followup_action(text: str) -> dict:
     trail = bool(re.search(r"\b(trail|trailing)\b", low))
     if (PART_RE.search(low) or BOOK_RE.search(low)) and not (trail and fig is None and not re.search(r"\bbook\b", low)):
         # "keep trailing sl and part booking" names the booking as a noun beside the trail: the trail is the instruction
+        if fig is None and TSL_RE.search(low):          # 🪜 "book part, tsl at 569 for the rest": the rest's stop
+            fig = _val(TSL_RE.search(low).group(1))
         return {"action": "partial", "cost": cost, "rest_stop": fig}
+    tsl = TSL_RE.search(low)
+    if tsl:                                             # 🪜 "All keep tsl at 569": the stop to 569, never loosened (reader)
+        return {"action": "stop", "value": _val(tsl.group(1)), "trail": True, **({"spot": True} if "spot" in low else {})}
     if fig is not None:
         return {"action": "stop", "value": fig, "spot": "spot" in low}
     ad = add_of(low)
@@ -654,7 +680,7 @@ def followup_action(text: str) -> dict:
         return {"action": "avoid"}
     if WAIT_RE.fullmatch(low):                          # "wait" / "wait for next level": no action, logged
         return {"action": "wait"}
-    explicit = ACTIVE_WORDS.search(low)
+    explicit = ACTIVE_WORDS.search(low) or BUY_NOW_RE.search(low)
     if explicit or re.search(r"\bcmp\b", low):
         m = re.search(r"\bcmp\b\D{0,20}(\d+(?:\.\d+)?)", low)
         val = float(m.group(1)) if m else None
@@ -666,3 +692,45 @@ def followup_action(text: str) -> dict:
     if re.search(r"\d", low):
         return {"action": "price"}
     return {"action": "note"}
+
+
+# --- 📚 the booking style (tips.kite_follow_style) ------------------------------------------------------------------------
+
+STYLES = ("defensive", "aggressive", "part_trail")
+DEF_LINE_RE = re.compile(r"^\W*defensive\s+traders?\b", re.I)
+AGG_LINE_RE = re.compile(r"^\W*aggressive\s+traders?\b", re.I)
+PART_TRAIL_RE = re.compile(r"\b(?:book|booking)\s*(?:part|partly|partial|half)\b.*\b(?:rest|balance|remaining)\b.*\btrail|"
+                           r"\b(?:book|booking)\s*(?:part|partly|partial|half)\b.*\btrail\w*\b.*\b(?:rest|balance|remaining)\b", re.I | re.S)
+
+
+def split_advice(text: str) -> Optional[dict]:
+    """📚 "DEFENSIVE TRADERS: … \nAGGRESSIVE TRADERS: …": {defensive, aggressive, common} (each branch is its own line;
+    every other line is common to both), else None."""
+    lines = (text or "").split("\n")
+    d = [i for i, x in enumerate(lines) if DEF_LINE_RE.match(x)]
+    a = [i for i, x in enumerate(lines) if AGG_LINE_RE.match(x)]
+    if not d or not a:
+        return None
+    common = "\n".join(x for i, x in enumerate(lines) if i not in (d[0], a[0]))
+    return {"defensive": lines[d[0]], "aggressive": lines[a[0]], "common": common}
+
+
+def styled_action(text: str, style: Optional[str]) -> tuple[dict, Optional[str]]:
+    """📚 followup_action under the booking style: (the action, the style followed | None). A post that splits its
+    advice (split_advice) or says "book part … rest trail" is read for the style: defensive = the defensive branch as
+    read today (the whole post) · aggressive = the aggressive branch (+ the common lines): book part, the rest trails at
+    NPNL / cost · part_trail = book part (kite_book_part), the rest trails at cost. A full exit the post's own reading
+    gives (a plain "book full" / "exit", or the defensive branch's "book full") stays an exit, except under aggressive
+    with a split post (the aggressive branch is followed). Any other post: followup_action as is, None."""
+    act = followup_action(text)
+    st = style if style in STYLES else None
+    sp = split_advice(text)
+    if st is None or not (sp or PART_TRAIL_RE.search((text or "").lower())):
+        return act, None
+    if st == "defensive":
+        return act, st
+    if st == "aggressive" and sp:
+        act = followup_action(sp["common"] + "\n" + sp["aggressive"])
+    if act.get("action") == "partial":
+        act = {**act, "cost": True} if act.get("rest_stop") is None else act
+    return act, st
