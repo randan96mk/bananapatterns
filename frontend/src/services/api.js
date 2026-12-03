@@ -225,3 +225,9 @@ export const cryptoRefresh = () => req('POST', '/api/crypto/refresh');
 export const cryptoScan = () => req('POST', '/api/crypto/scan');
 export const cryptoForecastNow = (horizon) => req('GET', `/api/crypto/forecast_now?horizon=${encodeURIComponent(horizon)}`);   // the cached per-candle read (never calls the model)
 export const cryptoScores = (days, counted = true) => req('GET', `/api/crypto/scores?days=${encodeURIComponent(days)}&counted=${counted ? 1 : 0}`);   // the tiles' 1 d · 7 d · 30 d toggle
+// ₿ BTC 1-min trend-pullback scalper (PAPER: nothing reaches the broker) · stream topic "crypto_scalp" carries the GET payload
+export const getScalp = () => req('GET', '/api/crypto/scalp');
+export const scalpSessions = (days = 7) => req('GET', `/api/crypto/scalp/sessions?days=${encodeURIComponent(days)}`);
+export const scalpCandles = (n = 180, id) => req('GET', `/api/crypto/scalp/candles?n=${encodeURIComponent(n)}${id != null ? `&id=${encodeURIComponent(id)}` : ''}`);
+export const scalpSettings = (values) => req('PUT', '/api/crypto/scalp/settings', values);
+export const scalpFlat = () => req('POST', '/api/crypto/scalp/flat');
