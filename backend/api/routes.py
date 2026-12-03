@@ -53,6 +53,7 @@ class AppState:
         self.tips_kite = None                 # ⚡ backend.tips.kite_orders.Syncer, set at startup
         self.market = None                    # 📈 backend.market.reads.MarketService, set at startup
         self.crypto = None                    # ₿ backend.crypto.feed.CryptoService, set at startup (alerts only)
+        self.scalper = None                   # ₿ backend.crypto.scalper.ScalperService, set at startup (PAPER only)
         self.tips_stream = None               # 📡 backend.tips.stream.Stream, only while tips.quote_stream is on
         self.tips_stream_ok = False           # 📡 this process runs the Tips threads (set at startup)
 
@@ -2696,6 +2697,59 @@ def crypto_refresh():
     return {"ok": True}
 
 
+# --- ₿ the 1-minute scalper (PAPER only: no key is read, nothing reaches Delta's private API) ----------------------------
+
+def crypto_scalp_view():
+    from backend.crypto import scalp_view as sv
+    return sv.payload(S().config, getattr(S(), "scalper", None))
+
+
+@router.get("/crypto/scalp")
+def crypto_scalp():
+    """₿ The 1-min scalper sub-tab: the switches, the session, the live signal, this session's signals, the last 30
+    sessions, the parameters, the health (also the stream topic "crypto_scalp")."""
+    return crypto_scalp_view()
+
+
+@router.get("/crypto/scalp/sessions")
+def crypto_scalp_sessions(days: int = Query(7, ge=1, le=365)):
+    from backend.crypto import scalp_view as sv
+    return sv.sessions_list(S().config, days)
+
+
+@router.get("/crypto/scalp/candles")
+def crypto_scalp_candles(n: int = Query(180, ge=10, le=1500), id: Optional[int] = None):
+    """₿ The scalper's chart: 1m candles (IST-shifted time), EMA9 / EMA21 / VWAP, the live (or `id`) signal's marks."""
+    from backend.crypto import scalp_view as sv
+    return sv.candles(S().config, n, id)
+
+
+@router.put("/crypto/scalp/settings")
+def crypto_scalp_settings(values: dict):
+    """₿ Any of the scalper's settings (crypto.scalper, scalp_*, sweep_alerts); validated, saved, logged. Returns the
+    GET /api/crypto/scalp payload."""
+    from backend.crypto import scalp_view as sv
+    bad = sorted(set(values) - set(sv.PARAM_KEYS))
+    if bad:
+        raise HTTPException(422, f"not a scalper setting: {bad}")
+    put_config("crypto", values)
+    if getattr(S(), "scalper", None) is not None:
+        S().scalper.poke()
+    return crypto_scalp_view()
+
+
+@router.post("/crypto/scalp/flat")
+def crypto_scalp_flat():
+    """₿ The owner's "close now": the open signal's lots close at the price seen (reason 'owner')."""
+    from backend.crypto import scalper as sc
+    svc = getattr(S(), "scalper", None)
+    eng = svc.engine if svc is not None else sc.Engine(lambda: S().config)
+    r = eng.flat()
+    if svc is not None:
+        svc.poke()
+    return {**r, "scalp": crypto_scalp_view()}
+
+
 # --- 📡 one live connection: the page subscribes to topics; each is sent when it changes ---------------------
 
 def _stream_topics() -> dict:
@@ -2715,6 +2769,7 @@ def _stream_topics() -> dict:
         "home_tips": (home_tips_view, lambda d: 5 if (d or {}).get("live") else 30),
         "today_pnl": (today_pnl_view, lambda d: 5 if (d or {}).get("open") else 60),
         "crypto": (crypto_summary, lambda d: 10 if (d or {}).get("enabled") else 60),
+        "crypto_scalp": (crypto_scalp_view, lambda d: 2 if (d or {}).get("live") or ((d or {}).get("health") or {}).get("state") == "running" else 30),
         "ai": (ai_summary, lambda d: 5 if ((d or {}).get("models") or {}).get("pull", {}).get("running") or ((d or {}).get("queue") or {}).get("job") else 60),
     }
 

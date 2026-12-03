@@ -22,6 +22,7 @@ def cfg(**crypto) -> AppConfig:
     c.crypto.enabled = True
     c.market.kronos = False                       # no candle-model worker in tests (test_crypto_alerts turns a fake one on)
     c.alerts = AlertsConfig(chat_id="42")
+    c.crypto.sweep_alerts = True                  # the sweep strategy's Telegram (off by default since the scalper) on for these tests
     for k, v in crypto.items():
         setattr(c.crypto, k, v)
     return c

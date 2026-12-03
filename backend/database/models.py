@@ -520,6 +520,28 @@ CREATE TABLE IF NOT EXISTS crypto_signals (
 CREATE INDEX IF NOT EXISTS idx_crypto_signals_t ON crypto_signals(symbol, tf, t);
 CREATE TABLE IF NOT EXISTS crypto_ticks (symbol TEXT NOT NULL, t INTEGER NOT NULL, oi REAL, funding REAL, mark REAL,
     PRIMARY KEY (symbol, t));
+-- ₿ The 1-minute trend-pullback scalper (backend/crypto/scalper.py; PAPER only: nothing reaches Delta's private API).
+-- Times are unix seconds. A session = 60 minutes back to back while crypto.scalper is on; a signal = one entry with its two
+-- lots (A fixed target, B the runner); each fill logged two ways (the SL / target LEVEL = the official fill, and the price
+-- SEEN on the ticker). crypto_scalp_ticks = the 1-second last traded price while a signal is open (+ 60 s before entry).
+-- Never deleted.
+CREATE TABLE IF NOT EXISTS crypto_scalp_sessions (
+    id INTEGER PRIMARY KEY AUTOINCREMENT, symbol TEXT NOT NULL, started REAL NOT NULL, ends REAL NOT NULL, ended REAL,
+    mode TEXT NOT NULL DEFAULT 'paper' CHECK(mode IN ('paper', 'real')), signals INTEGER NOT NULL DEFAULT 0,
+    losses INTEGER NOT NULL DEFAULT 0, points_level REAL NOT NULL DEFAULT 0, points_seen REAL NOT NULL DEFAULT 0,
+    fees REAL NOT NULL DEFAULT 0, net_level REAL NOT NULL DEFAULT 0, reason_end TEXT, params_json TEXT);
+CREATE INDEX IF NOT EXISTS idx_crypto_scalp_sessions ON crypto_scalp_sessions(symbol, started);
+CREATE TABLE IF NOT EXISTS crypto_scalp_signals (
+    id INTEGER PRIMARY KEY AUTOINCREMENT, session_id INTEGER NOT NULL, symbol TEXT NOT NULL,
+    mode TEXT NOT NULL DEFAULT 'paper' CHECK(mode IN ('paper', 'real')), side TEXT NOT NULL CHECK(side IN ('long', 'short')),
+    t_signal INTEGER NOT NULL, entry_seen REAL, entry_level REAL, entry_at REAL, qty_total INTEGER, qty_a INTEGER, qty_b INTEGER,
+    dist REAL, sl REAL, target REAL, be_moved_at REAL, phase TEXT NOT NULL DEFAULT 'phase1', gate_json TEXT,
+    a_exit_at REAL, a_exit_seen REAL, a_exit_level REAL, a_reason TEXT, a_pts REAL,
+    b_exit_at REAL, b_exit_seen REAL, b_exit_level REAL, b_reason TEXT, b_pts REAL,
+    runner_sl REAL, runner_floor REAL, runner_best REAL, pts_total REAL, pts_fixed_only REAL, runner_edge REAL, fees REAL,
+    net REAL, r REAL, is_loss INTEGER, closed_at REAL, events_json TEXT);
+CREATE INDEX IF NOT EXISTS idx_crypto_scalp_signals ON crypto_scalp_signals(session_id, id);
+CREATE TABLE IF NOT EXISTS crypto_scalp_ticks (symbol TEXT NOT NULL, t INTEGER NOT NULL, ltp REAL NOT NULL, PRIMARY KEY (symbol, t));
 CREATE TABLE IF NOT EXISTS ingest_runs (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     kind TEXT NOT NULL,

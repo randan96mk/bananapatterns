@@ -2750,7 +2750,10 @@ Kronos-small was too slow for live reads.
 **Strategies › ₿ BTC patterns** watches Bitcoin (BTCUSD, Delta Exchange India's public candles, no key) for 16 candle
 patterns that form on the day's pivot levels, and sends a Telegram line with a chart snapshot. **It never trades:**
 nothing in `backend/crypto/` places, sizes or books an order (no broker, no paper book; `tests/test_crypto_api.py`
-asserts it). Every number in a line and on the chart comes from code; the `[AI]` line comes only from the existing AI
+asserts it; the 1-minute scalper below simulates its fills in its own tables, PAPER only). Since the scalper became the
+page's default sub-tab ("1-min scalper"; this strategy is the "levels & sweeps" sub-tab, unchanged), its Telegram lines
+(the alerts, the digest, the heads-up) go out only with **`crypto.sweep_alerts`** on (default **off**): detections are
+still stored, graded and charted, with why `Telegram off (crypto.sweep_alerts)`. Every number in a line and on the chart comes from code; the `[AI]` line comes only from the existing AI
 queue and never gates or delays an alert.
 
 **What it watches.** The feed (`backend/crypto/feed.py`) backfills `crypto.history_days` (400) of the chosen timeframe
@@ -2874,6 +2877,65 @@ carries each signal's forecast paths with their chart times.
 
 **Forecast now** (chart header toggle, off by default, remembered; 30 | 60 min): the same per-candle read asks the worker for 30 and 60 minutes in one call and keeps it in memory; the chart draws it as a live cone from the last closed candle (no entry / stop / 1R) with the next pivot above / below, shadow, never an alert; a selected detection's cone takes over.
 API: `GET /api/crypto/forecast_now?horizon=30|60` (cache only, the worker is never called from a request; `stale` after 2 candles, `worker: down`, `empty`); also `forecast_now` (30 min) in `GET /api/crypto`.
+
+## ₿ 1-minute scalper · PAPER only
+
+**Strategies › ₿ BTC › 1-min scalper** (the default sub-tab; "levels & sweeps" holds the pivot strategy above) runs the
+owner's trend-pullback scalper on BTCUSD perpetual (Delta Exchange India). **PAPER only:** no key is read and nothing
+reaches Delta's private API; every fill goes through `backend/crypto/scalp_broker.py` — `Paper` (the only working mode)
+or `Delta` (every call raises "real orders not enabled yet"; its docstring maps each call to Delta's REST for later).
+The models never touch this strategy; every number is code (`backend/crypto/scalper.py`, pure functions per section).
+
+**Data.** Its own thread (`ScalperService`, idle while `crypto.scalper` is off and nothing is open; it never blocks the
+sweep loop): the 1-minute candles (the last 200 on start, then the last 3 every ~5 s, upserted into `crypto_candles` tf
+`1m`) and Delta's public ticker (`/v2/tickers/BTCUSD`, the last traded price) every second. Decisions on CLOSED candles
+only (a candle is decided from a fetch made ≥ 2 s after its close), exits on every tick. The ticks are stored in
+`crypto_scalp_ticks` while a signal is open (plus the 60 s before its entry).
+
+**The rules** (the owner's text). *Indicators* on ~180 closed 1m candles: EMA9, EMA21 (SMA seed), RSI7 and ATR14
+(Wilder), VWAP rolling over 120 candles (typical price × volume), HI5 / LO5 (the 5 candles before the latest),
+SWING_HI3 / SWING_LO3 (the last 3). *Gate* (once per closed candle): no open position, ≥ 60 s since the last signal fully
+closed, signals < 10 and losing signals < 4 this session, more than 4 minutes left. *SHORT*: EMA9 < EMA21, C < VWAP,
+25 ≤ RSI7 ≤ 55, and trigger A (EMA9 rejection: H ≥ EMA9 − 0.15·ATR14, C < EMA9, C < O; checked first) or B (C < LO5).
+*LONG* mirrored (45 ≤ RSI7 ≤ 75, EMA9 bounce or C > HI5). Entry = the last traded price. *Stop / target*: 1R =
+min(SWING_HI3 + 5 − entry, ATR14) (long: entry − (SWING_LO3 − 5)), clamped to 30 … 150 points; SL = entry ± 1R,
+TARGET = entry ∓ 1.5 R. *Phase 1* (both lots, one stop): +0.8 R unrealised → SL to entry; SL hit → both close (stop /
+breakeven); TARGET hit → Lot A closes, Lot B closes too with the trail off, else Lot B goes to phase 2; 6 minutes without
+the target → both close (time stop). *Phase 2* (the runner): floor = entry ∓ 0.5 R, trail = best ± 1.0 × ATR14, the
+runner SL = the tighter, only ever tightens; Lot B closes on the runner SL (trail stop), a NEW 1m candle (not the one
+Lot A hit in) closing on the wrong side of EMA9 (EMA9 break), or 20 minutes from entry (runner max). *Optional filters*
+(off): skip when 1.5 R < `scalp_filter_min_target` points; skip a short after a new 30-minute low in the last 3 candles
+(mirror for longs).
+
+**Sessions.** 60 minutes back to back while the switch is on, 24 hours (the first when switched on, each next when the
+previous ends); the counters reset per session; the session end closes any open lot at market. Switching off: no new
+entries, the open signal runs to its exit, then the session ends. **Close now…** closes the open signal at the price
+seen (reason `owner`).
+
+**Fills and accounting.** The official fill of a stop / target / trail stop is its LEVEL (a resting order would fill
+there), with the price SEEN on the ticker and the slip stored beside it; market closes (time stop, EMA9 break, runner
+max, session end, owner) fill at the price seen. Points per lot (per contract), the signal total = A + B (at 2 lots),
+fixed-only = 2 × A, runner edge = B − A, LOSS when A + B < 0 (counts toward the 4), R = total ÷ (lots × 1R). Fees in their
+own column: 0.05 % taker per side per contract (1 contract = 0.001 BTC, 1 point = $0.001 per contract), in points at the
+entry price (≈ 60 points per contract round trip at 60,000). Lots: `scalp_qty` 2 (1 … 20; Lot A half, +1 when odd).
+Tables (never deleted): `crypto_scalp_sessions`, `crypto_scalp_signals` (mode `paper` | `real` per row, both prices,
+the gate at entry, the events), `crypto_scalp_ticks`.
+
+**Telegram** (kind `crypto`, `crypto.scalp_telegram` on): per entry `₿ scalp #17 · SHORT · entry 59,842 · SL 59,912 ·
+target 59,737 · 1R 70 · 2 lots (A 1 · B 1)`, per lot exit (reason and points, the seen price when it differs), the
+breakeven move, and the session end summary.
+
+**Settings** (config section `crypto`, also `PUT /api/crypto/scalp/settings`): `scalper` (off) · `scalp_trail` (on) ·
+`scalp_qty` 2 · `scalp_session_min` 60 · `scalp_max_signals` 10 · `scalp_max_losses` 4 · `scalp_cooldown_s` 60 ·
+`scalp_no_entry_last_min` 4 · `scalp_rr` 1.5 · `scalp_be_r` 0.8 · `scalp_time_stop_min` 6 · `scalp_floor_r` 0.5 ·
+`scalp_trail_atr` 1.0 · `scalp_runner_max_min` 20 · `scalp_sl_min` 30 · `scalp_sl_max` 150 · `scalp_fee_pct` 0.05 ·
+`scalp_filter_min_target` 0 (off) · `scalp_filter_extension` (off) · `scalp_telegram` (on) · `sweep_alerts` (off: the
+levels & sweeps strategy's Telegram).
+
+**API.** `GET /api/crypto/scalp` (on, trail, qty, mode, the session, the live signal, this session's signals, the last 30
+sessions, params, health; also the stream topic `crypto_scalp`), `GET /api/crypto/scalp/sessions?days=7`,
+`GET /api/crypto/scalp/candles?n=180[&id=]` (1m candles, EMA9 / EMA21 / VWAP, the marks: entry, exits, SL / BE / target,
+the stepped trail), `PUT /api/crypto/scalp/settings`, `POST /api/crypto/scalp/flat`. Tests: `tests/test_crypto_scalper.py`.
 
 ## REST API
 
