@@ -1141,7 +1141,9 @@ def add_offer(h: dict) -> Optional[dict]:
 def add_text(off: dict) -> str:
     """"channel adds 2 lots near 660 (after activation)"."""
     n = off.get("lots")
-    return f"channel adds {f'{n} lot' + ('s' if n != 1 else '') if n else 'more'} near {pl.fmt(off.get('level'))}" + (f" ({off['cond']})" if off.get("cond") else "")
+    at = f"{pl.fmt(off['level_lo'])}–{pl.fmt(off['level_hi'])}" if off.get("level_lo") is not None and off.get("level_hi") is not None \
+        else pl.fmt(off.get("level"))                   # 📏 a range add: "near 620–625"
+    return f"channel adds {f'{n} lot' + ('s' if n != 1 else '') if n else 'more'} near {at}" + (f" ({off['cond']})" if off.get("cond") else "")
 
 
 ADD_OFF = "the app never adds unless kite_follow_adds is on"

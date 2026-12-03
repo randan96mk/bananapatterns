@@ -478,7 +478,9 @@ EXIT_RE = re.compile(r"\b(exit|exited|close (it|all)|book\s*(all|full|fully|ever
                      r"(?<!day )(?<!market )(?<!not )closed)\b")                 # "cmp 268, cost 2 cost closed" (25 Nov): closed at cost
 # 📏 the channel's add: "ADD MORE NEAR 125" · "Add 2 lots near 660 if comes after activation" · "we will add 2 more near 125"
 ADD_LEVEL_RE = re.compile(r"\badd\s+(?:(\d+)\s*(?:-\s*\d+\s*)?(?:lots?\s*)?(?:more\s*)?(?:lots?\s*)?|more\s*(?:(\d+)\s*lots?\s*)?)"
-                          r"(?:if\s+(?:it\s+)?comes?\s+)?(?:near|at|around|below|@)\s*(\d+(?:\.\d+)?)")
+                          r"(?:if\s+(?:it\s+)?comes?\s+)?(?:near|at|around|below|@)\s*(\d+(?:\.\d+)?)"
+                          r"(?:\s*(?:-|–|/|to)\s*(\d+(?:\.\d+)?))?")      # 📏 a range "620-625" / "620–625" / "620/625" / "620 to 625"
+ADD_LOTS_RE = re.compile(r"(?<![\d.])(\d{1,2})\s*lots?\b")                    # 📏 "…AFTER ACTIVATION\n3 LOTS": the lots after the level
 ADD_ANY_RE = re.compile(r"^\W*add\b|\badd\s+(?:more|\d+\s*(?:-\s*\d+\s*)?(?:lots?|more))\b")
 ADD_COND_RE = re.compile(r"\bafter\s+(?:the\s+)?(?:breakout\s+)?activation\b|\bif\s+(?:it\s+)?comes?\s+after\s+activation\b")
 PAIR_LOTS_RE = re.compile(r"(?<![\d.])(\d{1,2})\s*-\s*\1\s*lots?\b")            # "2-2 lots" / "3-3 lots"
@@ -502,17 +504,28 @@ WAIT_WORDS = re.compile(r"\bwait(?:ing)?\b|\bto cross\b|\bif (?:it )?sustains?\b
 ACTIVE_WORDS = re.compile(r"(?<!not )\b(active|activated|triggered|start taking|enter now|entry done|take it)\b")
 
 
-def add_of(text: str) -> Optional[dict]:
-    """The add a post names, by code: {lots N | None, level X | None, cond "after activation" | None}, or None."""
+def add_of(text: str, side: Optional[str] = None) -> Optional[dict]:
+    """The add a post names, by code: {lots N | None, level X | None, cond "after activation" | None}, or None. A range
+    ("near 620-625", 3 Dec) adds level_lo / level_hi and the level is its top (a SELL `side`: its bottom); the lots may
+    follow the level ("…AFTER ACTIVATION\n3 LOTS")."""
     low = (text or "").lower()
     m = ADD_LEVEL_RE.search(low)
     if m:
+        lo, hi = _val(m.group(3)), _val(m.group(4)) if m.group(4) else None
+        rng = hi is not None and hi != lo and 0.8 <= hi / lo <= 1.25 if lo else False   # "near 520/30" / "620 - 3 lots": no range
         n = m.group(1) or m.group(2)
         if not n:
             p = PAIR_LOTS_RE.search(low)
             n = p.group(1) if p else None
-        return {"lots": int(n) if n and int(n) > 0 else None, "level": _val(m.group(3)),
-                "cond": "after activation" if ADD_COND_RE.search(low) else None}
+        if not n:
+            q = ADD_LOTS_RE.search(low, m.end(4) if rng else m.end(3))
+            n = q.group(1) if q else None
+        out = {"lots": int(n) if n and int(n) > 0 else None, "level": lo,
+               "cond": "after activation" if ADD_COND_RE.search(low) else None}
+        if rng:
+            lo, hi = min(lo, hi), max(lo, hi)
+            out.update(level=lo if side == "SELL" else hi, level_lo=lo, level_hi=hi)
+        return out
     if ADD_ANY_RE.search(low):
         return {"lots": None, "level": None, "cond": None}
     return None
@@ -616,6 +629,8 @@ def followup_action(text: str) -> dict:
     ad = add_of(low)
     if ad:                                              # "add more near 440": logged; acted on only with kite_follow_adds
         out = {"action": "add", "lots": ad["lots"], "level": ad["level"], "cond": ad["cond"]}
+        if ad.get("level_lo") is not None:              # 📏 a range add: its bounds ride along (keep_add picks the side's end)
+            out.update(level_lo=ad["level_lo"], level_hi=ad["level_hi"])
         lead = SIZE_RE.match(low.split("\n", 1)[0]) if "\n" in low.strip() else None
         if lead and not ADD_ANY_RE.search(low.split("\n", 1)[0]):     # 📏 "2 lots\n\nAdd 2 lots near 700 …": the size, then the add
             out["size_lots"] = int(lead.group(1))

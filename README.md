@@ -2531,6 +2531,12 @@ and in Telegram (`tip N`, the new-hint line's "now …", the Kite "unfilled entr
   while the price is not past it) is a typo: not applied, "SL 540 looks wrong (above the entry 525) · provisional stop
   kept · waiting for the correction". A stop Kite refuses on the fill is replaced at once by the provisional one
   (`kite_default_stop` %, 25 when off) under the fill, which the channel's SL then replaces. Tests: `tests/test_tips_seven.py`.
+- **3 Dec replay fixes**: a bare range add post ("ADD MORE NEAR 620-625 , AFTER ACTIVATION\n3 LOTS"; also "620–625",
+  "620/625", "620 to 625", the lots on the next line) links by code, within 10 min, to the newest open call with no add
+  yet and is kept on it at the range's top for a buy (its bottom for a sell): "channel adds 3 lots near 620–625 (after
+  activation)". Targets posted out of order ("TGT 695/640/690" on a buy) are sorted in the trade's direction, the posted
+  order kept in `h["targets_posted"]` and noted ("targets re-ordered (posted 695/640/690)"). Tests:
+  `tests/test_tips_rangeadd.py`.
 
 **Tests**: `tests/test_tips_sizing.py` (the modes, the guard and Take 1 lot, the settings check, half vs one with 2/3/4
 lots, the paper book, the size cell, the Telegram lines, the adds off / on / refused / filled / one only / cancelled /

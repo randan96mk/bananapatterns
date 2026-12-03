@@ -393,7 +393,7 @@ def test_the_sensex_pe_sequence_with_the_plan_in_a_second_post(monkeypatch):
     assert out[1]["kind"] == "hint"
     hid = out[1]["hint_id"]
     assert out[2]["kind"] == "follow_up" and out[2]["hint_id"] == hid
-    assert out[2]["line"] == ("plan completed: stop 550 · targets 745/770/800/850/900 · channel adds 3 lots near 635 (after activation)"
+    assert out[2]["line"] == ("plan completed: stop 550 · targets 745/770/800/850/900 · channel adds 3 lots near 600–635 (after activation)"
                               " · the app never adds unless kite_follow_adds is on")
     h = bk.load(hid)
     assert (h["symbol"], h["strike"], h["opt_type"], h["side"]) == ("SENSEX", 82400, "PE", "BUY")
