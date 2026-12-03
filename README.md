@@ -2463,9 +2463,9 @@ and in Telegram (`tip N`, the new-hint line's "now …", the Kite "unfilled entr
   close the runner like any open quantity; targets past T3 stay paper-only.
 
 
-### 📡 Tips · the Kite WebSocket quote stream (`tips.quote_stream`, OFF by default)
+### 📡 Tips · the Kite WebSocket quote stream (`tips.quote_stream`, ON by default)
 
-`backend/tips/stream.py`; Settings › tips `quote_stream` (default **false**) and `stream_max` (default 200 instruments,
+`backend/tips/stream.py`; Settings › tips `quote_stream` (default **true**) and `stream_max` (default 200 instruments,
 1 … 3000). Off: the Stream object is never created and the open hints are quoted by the 5 s poll only, exactly as before.
 On: one Kite WebSocket for the app feeds the open hints' premiums (and their index, which covers an `armed_watch` cross)
 into the poll's own plan step (`track.step_hint`) within about ¼ s.

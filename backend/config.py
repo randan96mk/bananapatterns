@@ -587,7 +587,7 @@ class TipsConfig:
     # 📡 the Kite WebSocket quote stream (backend/tips/stream.py): off = the 5 s quote poll only (as before). On: one
     # WebSocket per app feeds the open hints' quotes into the same plan step within ~¼ s; the poll stays the fallback
     # and takes a hint back within one pass when its ticks stop. Kite allows 3 WebSockets per API key.
-    quote_stream: bool = False
+    quote_stream: bool = True 
     stream_max: int = 200                  # instruments on the stream at most (1 … 3000); hints over it stay on the poll
 
 

@@ -114,7 +114,8 @@ def test_off_means_no_ticker_and_the_poll_unchanged(monkeypatch):
     monkeypatch.setattr(qs, "STREAM", None)
     FakeTicker.made = []
     c, w = cfg(), _world(**{KEY12: 280.0, SPOT_BN: 50200.0})
-    assert c.tips.quote_stream is False and c.tips.stream_max == 200
+    assert c.tips.quote_stream is True and c.tips.stream_max == 200          # on by default (owner, 3 Dec)
+    c.tips.quote_stream = False                                            # this test: the switch off
     state = SimpleNamespace(config=c, client=w, token_valid=lambda: True, tips_stream=None, tips_stream_ok=True)
     assert qs.ensure(state, FakeTicker) is None and qs.STREAM is None and not FakeTicker.made
     hid = seed(c, w)["hint_id"]
