@@ -328,7 +328,8 @@ def ingest(config, channel: str, post_id: int, posted_at, text: str, has_media: 
             from backend.alerts import messages as msg
             out["push"] = (f"tips|hint|{h['id']}", msg.tips_hint(h) + size_line(config, h)
                            + "".join(f"\n📏 {add_line(config, a)}" for a in (h.get("adds") or []))
-                           + (f"\n⚠ {h['stop_note']}" if h.get("stop_note") else ""))
+                           + (f"\n⚠ {h['stop_note']}" if h.get("stop_note") else "")
+                           + (f"\n🎯 {dc.reorder_note(h['targets_posted'])}" if h.get("targets_posted") else ""))
     elif kind == "follow_up" and hint_id:
         h = bk.load(hint_id, conn)
         if h:
@@ -777,6 +778,8 @@ def keep_add(config, h: dict, act: dict, posted: datetime) -> Optional[str]:
     if act.get("action") != "add" or act.get("level") is None or bk.filled(h) or h.get("status") in ("closed", "expired", "skipped"):
         return None
     a = {"lots": act.get("lots"), "level": act.get("level"), "cond": act.get("cond"), "at": posted.date().isoformat()}
+    if act.get("level_lo") is not None:                 # 📏 a range add ("near 620-625"): its top for a buy, its bottom for a sell
+        a.update(level=act["level_lo"] if h.get("side") == "SELL" else act["level_hi"], level_lo=act["level_lo"], level_hi=act["level_hi"])
     h["adds"] = [x for x in (h.get("adds") or []) if not (isinstance(x, dict) and x.get("level") == a["level"])] + [a]
     return add_line(config, a)
 
@@ -814,6 +817,7 @@ def complete_plan(config, h: dict, text: str, posted: datetime, act: Optional[di
     ref = (h.get("entry") or {}).get("lo") or (h.get("entry") or {}).get("hi")
     if ref and tg and any(t < 0.2 * ref for t in tg):                 # a target far under the entry is a count, not a price
         tg = []
+    tg, posted_tg = dc.order_targets(tg, h.get("side") or d.get("side"))   # 🎯 "TGT 695/640/690" on a buy: 640/690/695
     had_stop = ((h.get("stop") or {}).get("kind") or "none") != "none"
     had_tg = bool(h.get("targets"))
     bits = []
@@ -828,10 +832,16 @@ def complete_plan(config, h: dict, text: str, posted: datetime, act: Optional[di
     if tg and not had_tg:
         h["targets"], h["open_ended"] = tg, bool(d.get("open_ended"))
         bits.append("targets " + "/".join(pl.fmt(t) for t in tg) + ("+" if d.get("open_ended") else ""))
+        if posted_tg:
+            h["targets_posted"] = posted_tg
+            bits.append(dc.reorder_note(posted_tg))
     elif tg and had_tg and tg != list(h.get("targets") or []) and flt.recent_targets(h, posted):
         old_tg = "/".join(pl.fmt(t) for t in h["targets"])      # the channel's correction a moment after its own targets post
         h["targets"], h["open_ended"] = tg, bool(d.get("open_ended"))
         bits.append(f"targets revised {old_tg} → " + "/".join(pl.fmt(t) for t in tg) + ("+" if d.get("open_ended") else ""))
+        if posted_tg:
+            h["targets_posted"] = posted_tg
+            bits.append(dc.reorder_note(posted_tg))
     if not bits:
         return typo
     if not h.get("taken") and (h.get("run") or {}).get("state") in (None, "waiting"):
@@ -850,7 +860,7 @@ def new_hint(config, conn, channel: str, post_id: int, posted: datetime, text: s
     """The hint row of a decoded post: resolved to a contract, planned, tracked or not (and why)."""
     d = d or dc.decode(text, posted)
     h = {k: d.get(k) for k in ("symbol", "side", "instrument", "strike", "opt_type", "expiry", "expiry_src", "entry", "stop",
-                               "targets", "open_ended", "size_hint", "decoded", "adds", "stop_note")}
+                               "targets", "open_ended", "size_hint", "decoded", "adds", "stop_note", "targets_posted")}
     h["exchange"] = tr.exchange_of(h)
     day, _ = pl.plan_day(posted, h["exchange"])
     tr.resolve(h, None, day)                           # the stored contracts only: the tracker loads a missing dump
@@ -883,6 +893,8 @@ def new_hint(config, conn, channel: str, post_id: int, posted: datetime, text: s
         bk.event(h, posted, f"⚠ {h['entry']['suspect']} · waiting for the channel's correction · nothing arms", "code")
     if h.get("stop_note"):
         bk.event(h, posted, f"⚠ {h['stop_note']}", "code")
+    if h.get("targets_posted"):                         # 🎯 "TGT 695/640/690" on a buy: sorted, the posted order on the card
+        bk.event(h, posted, f"🎯 {dc.reorder_note(h['targets_posted'])}", "code")
     for a in h.get("adds") or []:                       # 📏 the call's own add: always on the card, never an order by default
         bk.event(h, posted, add_line(config, a), "code")
     for k in ("taken", "tracked", "open_ended"):
@@ -930,7 +942,7 @@ def edited(config, channel: str, post_id: int, text: str, at: Optional[datetime]
             if not h.get("taken") and (h.get("run") or {}).get("state", "waiting") == "waiting" and h["status"] in ("new", "waiting", "paused"):
                 d = dc.decode(text, datetime.fromisoformat(h["posted_at"]))
                 for k in ("symbol", "side", "instrument", "strike", "opt_type", "expiry", "expiry_src", "entry", "stop", "targets",
-                          "open_ended", "size_hint", "decoded", "adds"):
+                          "open_ended", "size_hint", "decoded", "adds", "targets_posted"):
                     h[k] = d.get(k)
                 h["raw_edited"] = text
                 tr.resolve(h, None, datetime.fromisoformat(h["posted_at"]).date())

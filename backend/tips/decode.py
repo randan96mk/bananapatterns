@@ -202,11 +202,11 @@ def _series(text: str, posted: date) -> Optional[str]:
     return date.fromordinal(nxt.toordinal() - 1).isoformat()
 
 
-def _adds(text: str, posted: date) -> Optional[list]:
+def _adds(text: str, posted: date, side: Optional[str] = None) -> Optional[list]:
     """The call's own add ("ADD MORE NEAR 125", "Add 2 lots near 660 if comes after activation"): [{lots, level, cond,
-    at}] (logged on the card; acted on only with tips.kite_follow_adds), or None."""
+    at}] (logged on the card; acted on only with tips.kite_follow_adds), or None. A range add: the side's end (add_of)."""
     from backend.tips.plan import add_of
-    a = add_of(text)
+    a = add_of(text, side)
     if not a or a.get("level") is None:
         return None
     return [{**a, "at": posted.isoformat()}]
@@ -240,6 +240,21 @@ def _targets(seg: Optional[str]) -> tuple[list, bool]:
     out = [_num(n) for n in nums]
     open_ended = bool(re.search(r"\+|\bplus\b|\bopen\b", seg, re.I))
     return out, open_ended
+
+
+def order_targets(tg: list, side: Optional[str]) -> tuple[list, Optional[list]]:
+    """🎯 The targets in the trade's direction (ascending for a BUY, descending for a SELL): (the list, the posted list
+    when it had to be re-ordered, else None). "TGT 695/640/690" on a buy (3 Dec) -> ([640, 690, 695], [695, 640, 690])."""
+    if side not in ("BUY", "SELL") or len(tg or []) < 2 or any(t is None for t in tg):
+        return list(tg or []), None
+    want = sorted(tg, reverse=side == "SELL")
+    return (want, list(tg)) if want != list(tg) else (list(tg), None)
+
+
+def reorder_note(posted: list) -> str:
+    """"targets re-ordered (posted 695/640/690)"."""
+    from backend.tips.plan import fmt
+    return "targets re-ordered (posted " + "/".join(fmt(t) for t in posted) + ")"
 
 
 def _entry(text: str, after: int, strike: Optional[float]) -> dict:
@@ -404,6 +419,10 @@ def decode(text: str, posted_at, fill: Optional[Callable[[str, list], dict]] = N
     side, how = _side(text, tg, entry.get("lo"))
     if side:
         out["side"], decoded["side"] = side, how
+    if tg:                                              # 🎯 "TGT 695/640/690" on a buy: sorted, the posted order kept
+        out["targets"], posted_tg = order_targets(tg, side)
+        if posted_tg:
+            out["targets_posted"] = posted_tg
     st = _stop(_segment(text, SL_RE), side, opt)
     if st["kind"] == "premium":                         # 🛑 an SL on the wrong side of the entry is a typo: not applied
         from backend.tips.plan import stop_typo
@@ -419,7 +438,7 @@ def decode(text: str, posted_at, fill: Optional[Callable[[str, list], dict]] = N
         out["expiry"], decoded["expiry"], out["expiry_src"] = exp, "code", "post"
     elif _series(text, posted):
         out["expiry"], decoded["expiry"], out["expiry_src"] = _series(text, posted), "series", "series"
-    ad = _adds(text, posted)
+    ad = _adds(text, posted, out.get("side"))
     if ad:
         out["adds"], decoded["adds"] = ad, "code"
     sz = _size(text)

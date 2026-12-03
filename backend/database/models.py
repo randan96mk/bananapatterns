@@ -851,6 +851,7 @@ def _migrate_ai_notes(conn) -> None:
     _add_column(conn, "tips_hints", "facts", "TEXT")              # 💡 the trade facts (JSON; backend/tips/facts.py, its own UPDATE)
     _add_column(conn, "tips_hints", "either", "INTEGER")          # ↔ "take whichever activates first": the other call's id
     _add_column(conn, "tips_hints", "stop_note", "TEXT")          # 🛑 the call's SL read as a typo (wrong side of the entry)
+    _add_column(conn, "tips_hints", "targets_posted", "TEXT")     # 🎯 the targets as posted when re-ordered ("695/640/690"; JSON)
     conn.execute("CREATE UNIQUE INDEX IF NOT EXISTS idx_ai_notes_source ON ai_notes(kind, source_key, prompt_version) "
                  "WHERE source_key IS NOT NULL")
     conn.execute("CREATE INDEX IF NOT EXISTS idx_ai_notes_symbol ON ai_notes(symbol, created)")

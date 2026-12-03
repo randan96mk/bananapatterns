@@ -207,6 +207,9 @@ def plan_post(text: str, hints: list[dict], posted: Optional[datetime] = None) -
     sz = size_post(t, hints, posted)                      # 📏 "2 lots" on its own line right after the call: its size
     if sz:
         return sz
+    ad = add_post(t, hints, posted)                       # 📏 "ADD MORE NEAR 620-625 , AFTER ACTIVATION\n3 LOTS" alone: the call's add
+    if ad:
+        return ad
     live = [h for h in hints if not stopped(h)]
     if BARE_TARGETS.fullmatch(t.strip()):
         pick = [h for h in live if not h.get("targets") and _age_ok(h, posted, 15) and bare_targets(t, h)]
@@ -263,6 +266,20 @@ def size_post(text: str, hints: list[dict], posted: Optional[datetime] = None, m
     if len(re.findall(r"\w+", t)) > 4 or not pl.size_of(t) or pl.size_of(t).get("action") != "size":
         return None
     pick = [h for h in hints if not stopped(h) and not h.get("size_hint") and not h.get("taken") and _age_ok(h, posted, minutes)]
+    return pick[-1]["id"] if pick else None
+
+
+def add_post(text: str, hints: list[dict], posted: Optional[datetime] = None, minutes: int = 10) -> Optional[int]:
+    """📏 A bare add post ("ADD MORE NEAR 620-625 , AFTER ACTIVATION\n3 LOTS", its own message a minute after the call,
+    3 Dec): an add with a level, no strike / symbol / SL / target words, 12 words at most, within `minutes` of the newest open call (never a
+    paused / closed one) that has no stored add yet: that call's. Code decides, the model is not asked."""
+    t = (text or "").strip()
+    if not t or len(re.findall(r"\w+", t)) > 12 or dc.STRIKE_RE.search(t) or dc.symbol_of(t) or LEVEL_BAD.search(t):
+        return None                                     # an add with an SL / targets: plan_post's, as before
+    a = pl.add_of(t)
+    if not a or a.get("level") is None:
+        return None
+    pick = [h for h in hints if not stopped(h) and not h.get("adds") and _age_ok(h, posted, minutes)]
     return pick[-1]["id"] if pick else None
 
 
