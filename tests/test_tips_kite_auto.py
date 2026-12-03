@@ -549,7 +549,7 @@ def bnworld(**prices):
 
 
 def test_20_nov_one_lot_books_at_market_and_never_moves_the_stop(pushed):
-    c, _, s = auto_setup()
+    c, _, s = auto_setup(kite_auto_book_part="channel")     # the default is "hold" since 3 Dec: "channel" kept behind the setting
     w = bnworld(**{BN64: 438.0})
     hid = post(c, w, s, 1, "12:50", BNCALL)["hint_id"]
     tick(c, w, {BN64: 438.0}, "12:51")

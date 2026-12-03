@@ -603,7 +603,8 @@ def followup_action(text: str) -> dict:
     """What a follow-up says, by code: {action: exit|sl_hit|stop|trail|partial|add|active|avoid|wait|targets|price|note,
     n, value, spot, cost, rest_stop, lots, level, size_lots}. "wait" / "wait for next level" = wait (logged, no action);
     "cmp N" with a wait phrase (WAIT_WORDS: "Cmp near 550  Wait for level to cross") = wait with value N, never active
-    (an explicit "active" / "enter now" / "take it" wins; a bare "cmp 550" stays active);
+    (an explicit "active" / "enter now" / "take it" wins; a bare "cmp 550" stays active, marked from_cmp: it never
+    un-pauses an avoided call);
     "not active" = avoid; "Century done" = a result (targets); "2 lots\n\nAdd 2 lots near 700" = the add with size_lots 2. Precedence inside ONE post: SL hit / exit (full; "book 156 full") > partial
     (book part / half / "book" alone) > stop change > add (lots, level) > size ("2-2 lots"; "buy 2 lots here" = active
     with lots) > trail > targets > avoid > active > price > note. A booking with a stop figure is a partial whose
@@ -659,6 +660,8 @@ def followup_action(text: str) -> dict:
         val = float(m.group(1)) if m else None
         if not explicit and WAIT_WORDS.search(low):     # ⏳ "Cmp near 550  Wait for level to cross" (30 Nov): a wait, the figure logged
             return {"action": "wait", "value": val}
+        if not explicit:                                # 3 Dec: a bare "Cmp 663" is a price note: never un-pauses an avoided call
+            return {"action": "active", "value": val, "from_cmp": True}
         return {"action": "active", "value": val}
     if re.search(r"\d", low):
         return {"action": "price"}

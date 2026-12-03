@@ -101,14 +101,29 @@ def check_link(text: str, hint: dict) -> bool:
     return True
 
 
+def bare_cmp(text: str) -> bool:
+    """A bare "Cmp 663" (no explicit active word, no wait phrase): a price note on the call being traded."""
+    from backend.tips.plan import followup_action
+    return bool(followup_action(text).get("from_cmp"))
+
+
+def cmp_pick(hints: list[dict]) -> Optional[int]:
+    """3 Dec: a bare "cmp N" belongs to the call being traded (filled / armed on Kite, or the paper position), else
+    the newest open one not paused; a paused one only when it is the only open one."""
+    pick = [h for h in hints if held(h)] or [h for h in hints if not stopped(h)] or (hints if len(hints) == 1 else [])
+    return pick[-1]["id"] if pick else None
+
+
 def code_link(text: str, hints: list[dict]) -> Optional[int]:
     """The open hint a follow-up most likely refers to, by code: the one whose symbol / strike the text names, else
-    the newest one whose levels the figures in the text sit near, else the newest one."""
+    (a bare "cmp N": cmp_pick) the newest one whose levels the figures in the text sit near, else the newest one."""
     if not hints:
         return None
     named = [h for h in hints if check_link(text, h) and (dc.symbol_of(text) or dc.STRIKE_RE.search(text))]
     if named:
         return named[-1]["id"]
+    if bare_cmp(text):
+        return cmp_pick(hints)
     nums = numbers(text)
     for h in reversed(hints):
         lv = _levels(h)
@@ -360,6 +375,8 @@ def strong_followup(text: str, hints: list[dict], posted: Optional[datetime] = N
         return pair[1] if pair else None
     if k in ("result", "book"):
         pick = [h for h in hs if engaged(h)] or [h for h in hs if not stopped(h)] or hs
+    elif k == "active" and bare_cmp(text):
+        return cmp_pick(hs)
     else:
         pick = [h for h in hs if not_taken(h)]
     return pick[-1]["id"] if pick else None

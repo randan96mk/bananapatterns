@@ -547,7 +547,7 @@ class TipsConfig:
     kite_entry_from: str = "09:20"         # entries only from here (HH:MM; shown 12-hour)
     kite_entry_until: str = "14:30"        # ... until here
     kite_auto_max_open: int = 1            # auto: Kite hints open (armed or entered) at once; a second one waits
-    kite_auto_book_part: str = "channel"   # auto, "book part" with ONE lot open: channel = book it | hold = keep it, stop to cost
+    kite_auto_book_part: str = "hold"      # auto, "book part" with ONE lot open: hold = keep it, stop to cost (default) | channel = book it
     kite_reenter: str = "new call"         # a fresh call on a contract traded earlier today: "new call" = arm it once the earlier
                                            # position is closed | "never" = one entry per contract per day
     # 📏 Tips sizing (backend/tips/sizing.py): post = the post's size wins, else `lots` | fixed = always `lots` (the post's
