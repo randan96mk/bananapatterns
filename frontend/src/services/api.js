@@ -162,6 +162,11 @@ export const tipsSetStop = (id, value, rev) => req('POST', `/api/tips/hints/${en
 export const tipsSymbol = (id, symbol) => req('POST', `/api/tips/hints/${encodeURIComponent(id)}/symbol`, { symbol });
 // 📷 a screenshot strike mismatch: {strike, opt_type?, symbol?} = use the screenshot's · {keep: true} = keep the text's
 export const tipsStrike = (id, body) => req('POST', `/api/tips/hints/${encodeURIComponent(id)}/strike`, body);
+// ✎ the card's editable fields: GET the edit facts {rev, locked, resting, expiries, channel_level}; PUT one field
+// {field, value, rev, confirm?} → {ok, hint, rev, edit} (409 {why}: stale rev · filled · cannot change · cancel the resting order first)
+export const getTipsEdit = (id) => req('GET', `/api/tips/hints/${encodeURIComponent(id)}/edit`);
+export const putTipsEdit = (id, field, value, rev, confirm = false) =>
+  req('PUT', `/api/tips/hints/${encodeURIComponent(id)}/edit`, { field, value, ...(rev == null ? {} : { rev }), ...(confirm ? { confirm: true } : {}) });
 export const tipsPause = (id) => req('POST', `/api/tips/hints/${encodeURIComponent(id)}/pause`, {});
 export const tipsResume = (id) => req('POST', `/api/tips/hints/${encodeURIComponent(id)}/resume`, {});
 export const putTipsSettings = (values) => req('PUT', '/api/tips/settings', values);

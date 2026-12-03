@@ -127,6 +127,198 @@ function StopSetCtl({ h, onDone }) {
   return <div className="tp-sset">{openBtn}{box}{err && <span className="down">{err}</span>}</div>;
 }
 
+// ✎ The card's editable tiles (PUT /api/tips/hints/{id}/edit): one pencil per value while the hint is open. Before the
+// fill every plan value is yours to change; after it the entry, the contract, the expiry and the size are locked
+// ("🔒 filled · cannot change") and the stop and the targets stay editable. A value you changed carries the "owner" chip
+// with the post's value struck through beside it. An edit of the entry / contract / expiry / size while an entry is armed
+// goes through ONE confirm (the resting order is cancelled and re-armed); the stop keeps Set stop's confirm. The server
+// checks the rev (a stale page is refused) and every rule again.
+const ARMED_ST = ['armed', 'armed_watch', 'armed_wait'];
+const KITE_CONFIRM = ['entry', 'lots', 'strike', 'opt_type', 'expiry', 'channel_level'];
+const RESTING_WHY = 'cancel the resting order first';
+const lvlText = (e) => (!e || e.mode === 'market' || !isNum(e.lo) ? 'market' : e.mode === 'zone' ? `${px(e.lo)}–${px(e.hi)}` : px(e.lo));
+const modeText = (e) => (!e || e.mode === 'market' || !isNum(e.lo) ? 'at market' : `${e.mode === 'zone' ? 'near' : e.mode} ${lvlText(e)}`);
+export function editState(h) {
+  const k = h?.kite || {};
+  const pos = h?.position || {};
+  const filled = ['entered', 'closed'].includes(k.state) || (!!h?.taken && ['open', 'closed'].includes(pos.state));
+  const open = (OPEN.includes(h?.status) || k.state === 'entered') && k.state !== 'closed';
+  return { k, filled, open, resting: ARMED_ST.includes(k.state), can: open && h?.instrument !== 'cash' && !!h?.side };
+}
+function Pen({ on, onClick, label }) {
+  return <button type="button" className={`tp-pen${on ? ' on' : ''}`} aria-label={label} aria-pressed={!!on} title={label} onClick={onClick}>✎</button>;
+}
+const Lock = () => <span className="tp-lock">🔒 filled · cannot change</span>;
+const Own = () => <span className="rtag own">owner</span>;
+function useEditor(h, onDone) {
+  const [open, setOpen] = useState(null);            // the field whose editor is open
+  const [info, setInfo] = useState(null);            // GET …/edit: {rev, locked, resting, expiries, channel_level}
+  const [busy, setBusy] = useState(false);
+  const [err, setErr] = useState('');
+  const id = h?.id;
+  const st = editState(h);
+  const start = (f) => {
+    if (open === f) { setOpen(null); setErr(''); return; }
+    setOpen(f); setErr(''); setInfo(null);
+    api.getTipsEdit(id).then(setInfo).catch((e) => setErr(`⚠ ${e.message}`));
+  };
+  const close = () => { setOpen(null); setErr(''); };
+  // steps: [[field, value], …] sent in order (strike then option type); each later step uses the rev the server returned
+  const save = (steps, words) => {
+    const resting = info ? info.resting : st.resting;
+    const kite = steps.some(([f]) => KITE_CONFIRM.includes(f)) && resting;
+    if (steps.some(([f]) => f === 'stop')) {
+      if (!window.confirm(`Set #${id}'s stop to ${words}?\n\nBefore the fill it rewrites the plan and the SL the app places on the fill. After the fill it modifies the SL order on Kite. The channel's SL, when it comes, replaces it.`)) return;
+    } else if (kite && !window.confirm(`Change #${id}'s ${words}?\n\n${steps.some(([f]) => ['strike', 'opt_type', 'expiry'].includes(f)) ? 'A different contract' : 'A different level / size'}: the resting order is cancelled and re-armed (auto re-arms it by its own rules; in click mode place it again).\n\nConfirm?`)) return;
+    setBusy(true); setErr('');
+    const run = (i, rev, confirm) => {
+      if (i >= steps.length) return Promise.resolve();
+      const [f, v] = steps[i];
+      return api.putTipsEdit(id, f, v, rev, confirm).then((r) => run(i + 1, r?.rev, confirm))
+        .catch((e) => {
+          if (e.status === 409 && String(e.message).startsWith(RESTING_WHY) && !confirm
+            && window.confirm(`#${id} has an entry resting on Kite now.\n\nThe resting order is cancelled and re-armed with your ${words}. Confirm?`)) return run(i, undefined, true);
+          throw e;
+        });
+    };
+    run(0, info?.rev, kite).then(() => { setOpen(null); onDone && onDone(); }).catch((e) => setErr(`⚠ ${e.message}`)).finally(() => setBusy(false));
+  };
+  return { open, info, busy, err, start, close, save, st };
+}
+function EdRow({ ed, onSave, children, hint }) {
+  return <>
+    <div className="erow">{children}
+      <button type="button" className="btn small p" disabled={ed.busy} onClick={onSave}>Save</button>
+      <button type="button" className="btn ghost small" onClick={ed.close}>Cancel</button></div>
+    {hint && <div className="hint">{hint}</div>}
+    {ed.err && <div className="hint down">{ed.err}</div>}
+  </>;
+}
+const numIn = (v, set, label, onEnter, w) => <input className="n" inputMode="decimal" aria-label={label} value={v} autoFocus={!w} style={w ? { width: w } : undefined}
+  onChange={(e) => set(e.target.value.replace(/[^\d.]/g, '').slice(0, 10))} onKeyDown={(e) => { if (e.key === 'Enter') onEnter(); }} />;
+
+function EntryEditor({ h, ed }) {
+  const e = h?.entry || {};
+  const modes = h?.side === 'SELL' ? ['below', 'at', 'zone', 'market'] : ['above', 'at', 'zone', 'market'];
+  const [mode, setMode] = useState(modes.includes(e.mode) ? e.mode : modes[0]);
+  const [lo, setLo] = useState(isNum(e.lo) ? String(e.lo) : '');
+  const [hi, setHi] = useState(isNum(e.hi) ? String(e.hi) : '');
+  const go = () => {
+    if (mode !== 'market' && !(isNum(lo) && Number(lo) > 0)) return;
+    const v = mode === 'market' ? { mode } : mode === 'zone' ? { mode, lo: Number(lo), hi: Number(hi) } : { mode, lo: Number(lo) };
+    ed.save([['entry', v]], `entry to ${modeText(v)}`);
+  };
+  return <>
+    <div className="seg" role="group" aria-label="entry mode">{modes.map((m) => <button key={m} type="button" className={m === mode ? 'sel' : ''} aria-pressed={m === mode} onClick={() => setMode(m)}>{m}</button>)}</div>
+    <EdRow ed={ed} onSave={go} hint={ed.st.resting ? "resting order re-armed at the new level · the channel's later correction asks first" : "the plan is rebuilt · the channel's later correction asks first"}>
+      {mode !== 'market' && numIn(lo, setLo, 'entry level', go)}
+      {mode === 'zone' && <>–{numIn(hi, setHi, "zone's top", go, 70)}</>}
+    </EdRow></>;
+}
+function ContractEditor({ h, ed }) {
+  const [strike, setStrike] = useState(isNum(h?.strike) ? String(h.strike) : '');
+  const [typ, setTyp] = useState(h?.opt_type || 'CE');
+  const go = () => {
+    const steps = [];
+    if (isNum(strike) && Number(strike) !== Number(h?.strike)) steps.push(['strike', Number(strike)]);
+    if (typ !== h?.opt_type) steps.push(['opt_type', typ]);
+    if (steps.length) ed.save(steps, `contract to ${px(strike)} ${typ}`); else ed.close();
+  };
+  return <>
+    <EdRow ed={ed} onSave={go}>{numIn(strike, setStrike, 'strike', go)}
+      <span className="seg" role="group" aria-label="option type">{['CE', 'PE'].map((t) => <button key={t} type="button" className={t === typ ? 'sel' : ''} aria-pressed={t === typ} onClick={() => setTyp(t)}>{t}</button>)}</span>
+    </EdRow>
+    {ed.st.resting && <div className="cnote">different contract: the resting order is cancelled and re-armed · Save asks to confirm</div>}</>;
+}
+function OneEditor({ ed, field, init, label, words, parse }) {
+  const [v, setV] = useState(init);
+  const go = () => { const x = parse(v); if (x != null) ed.save([[field, x]], words(x)); };
+  return <EdRow ed={ed} onSave={go}><input className="n" aria-label={label} value={v} autoFocus style={field === 'targets' ? { width: 140 } : undefined}
+    onChange={(e) => setV(field === 'targets' ? e.target.value.replace(/[^\d.,/ ]/g, '').slice(0, 60) : e.target.value.replace(/[^\d.]/g, '').slice(0, 10))}
+    onKeyDown={(e) => { if (e.key === 'Enter') go(); }} /></EdRow>;
+}
+function ExpiryEditor({ h, ed }) {
+  const [v, setV] = useState(h?.expiry || '');
+  const list = arr(ed.info?.expiries);
+  return <EdRow ed={ed} onSave={() => (v && v !== h?.expiry ? ed.save([['expiry', v]], `expiry to ${dayLabel(v)}`) : ed.close())}>
+    <select className="n" aria-label="expiry" value={v} onChange={(e) => setV(e.target.value)} disabled={!ed.info}>
+      {!list.includes(v) && <option value={v}>{v ? dayLabel(v) : '—'}</option>}
+      {list.map((x) => <option key={x} value={x}>{dayLabel(x)}</option>)}</select></EdRow>;
+}
+
+export function EditTiles({ h, onDone }) {
+  const ed = useEditor(h, onDone);
+  const { k, filled, can } = ed.st;
+  const dec = h?.decoded || {};
+  const posted = dec.posted && typeof dec.posted === 'object' ? dec.posted : {};
+  const mine = (f) => dec[f] === 'owner';
+  const pen = (f, label) => (can && !(filled && KITE_CONFIRM.includes(f)) ? <Pen on={ed.open === f} label={`edit ${label}`} onClick={() => ed.start(f)} /> : null);
+  const tile = (key, f, label, body, extra = '') => <div key={key} className={`tl${f && ed.open === f ? ' edit' : ''}${filled && KITE_CONFIRM.includes(f) ? ' locked' : ''} ${extra}`}>
+    <div className="kk"><span>{label}</span>{f && pen(f, label)}</div>{body}</div>;
+  // side · instrument (strike + option type)
+  const inst = h?.instrument === 'option' && isNum(h?.strike) ? `${Number(h.strike)} ${h.opt_type || ''}` : h?.instrument || '';
+  const side = tile('side', 'strike', 'side · instrument', <>
+    <b><span className="v">{[h?.side, inst].filter(Boolean).join(' · ') || '—'}</span>{(mine('strike') || mine('opt_type')) && <Own />}</b>
+    {(mine('strike') || mine('opt_type')) && <div className="s1"><span className="was">{[posted.strike != null ? Number(posted.strike) : Number(h?.strike), posted.opt_type || h?.opt_type].join(' ')}</span> the post</div>}
+    {filled && <Lock />}
+    {ed.open === 'strike' && <ContractEditor h={h} ed={ed} />}</>, 'wide-m');
+  // entry
+  const e = h?.entry || {};
+  const kindWord = e.mode && e.mode !== 'market' && e.level_kind ? (e.level_kind === 'spot' ? 'index' : 'premium') : '';
+  const cl = e.channel_level;
+  const entry = tile('entry', 'entry', `entry${kindWord ? ` · ${kindWord}` : ''}`, <>
+    <b><span className="v">{filled && isNum(k.entry_px) ? `filled ${px(k.entry_px)}` : entryText(e, null, null, true)}</span>
+      {!filled && mine('entry') && <Own />}{!filled && k.state === 'armed' && <span className="dim sm">· resting on Kite</span>}</b>
+    {filled ? <><Lock /><div className="s1">{modeText(e)}</div></>
+      : mine('entry') && posted.entry ? <div className="s1"><span className="was">{modeText(posted.entry)}</span> the post</div> : null}
+    {cl && !filled && <div className="cnote">the channel corrected to {lvlText(cl)} · your entry {lvlText(e)} kept ·{' '}
+      <button type="button" className="lnk" disabled={ed.busy} onClick={() => ed.save([['channel_level', null]], `entry to the channel's ${lvlText(cl)}`)}>apply</button></div>}
+    {ed.open === 'entry' && <EntryEditor h={h} ed={ed} />}</>, 'wide-m');
+  // now (the same tile as the decoded grid)
+  const nw = h?.now && isNum(h.now.ltp) ? h.now : null;
+  const nt = h?.now_tile && h.now_tile.value_text ? h.now_tile : null;
+  const now = nt ? <NowTile key="now" t={nt} /> : nw ? <div key="now" className={`tl nowc ${nw.tone || ''}`}><div className="kk"><span>now</span></div>
+    <div><span className={`nv ${nw.tone || ''}`}>{px(nw.ltp)}</span>{nw.sub && <span className="ns">{nw.sub}</span>}</div></div> : null;
+  // stop (the owner-stop path: the channel's SL replaces it when it comes)
+  const s = h?.stop || {};
+  const ownStop = s.src === 'owner';
+  const firstStop = arr(s.hist).find((x) => x && x.src !== 'owner' && isNum(x.value));
+  const stop = tile('stop', h?.stop_tile?.settable === false ? null : 'stop', 'stop', <>
+    <b className={stopText(s) === 'no usable stop' ? 'warn' : ''}><span className="v">{stopText(s)}</span>{ownStop && <Own />}{s.src === 'provisional' && <span className="rtag w">provisional</span>}</b>
+    <div className="s1">{ownStop && firstStop ? <><span className="was">{px(firstStop.value)}</span> {firstStop.src === 'provisional' ? 'provisional' : 'the post'} · </> : ''}
+      {filled ? (k.state === 'entered' ? 'the pencil modifies the SL order on Kite' : '') : ownStop || s.src === 'provisional' ? "the channel's SL replaces it" : ''}</div>
+    {ed.open === 'stop' && <OneEditor ed={ed} field="stop" label="stop price" init={isNum(s.value) ? String(s.value) : ''}
+      parse={(v) => (isNum(v) && Number(v) > 0 ? Number(v) : null)} words={(x) => px(x)} />}</>);
+  // expiry
+  const expiry = tile('expiry', h?.instrument === 'option' ? 'expiry' : null, 'expiry', <>
+    <b><span className="v">{h?.expiry ? h?.expiry_label || dayLabel(h.expiry) : '—'}</span>{mine('expiry') && <Own />}</b>
+    {filled ? <Lock /> : mine('expiry') && posted.expiry ? <div className="s1"><span className="was">{dayLabel(posted.expiry)}</span> the post</div>
+      : <div className="s1">{h?.expiry_src === 'post' ? 'the post' : h?.expiry_src === 'listed' ? 'the nearest listed' : h?.expiry_src || ''}</div>}
+    {ed.open === 'expiry' && <ExpiryEditor h={h} ed={ed} />}</>);
+  // size
+  const sh = h?.size_hint || {};
+  const lotsNow = filled || ARMED_ST.includes(k.state) ? Number(k.lots) || null : isNum(sh.lots) ? Number(sh.lots) : null;
+  const lotSz = Number(h?.lot_size) || 0;
+  const sizeTxt = lotsNow ? `${plural(px(lotsNow), 'lot')}${lotSz ? ` · ${px(lotsNow * lotSz)} qty` : ''}` : isNum(sh.qty) ? `qty ${px(sh.qty)}` : 'not stated · you choose';
+  const size = tile('size', 'lots', 'size', <>
+    <b><span className="v">{sizeTxt}</span>{!filled && mine('lots') && <Own />}</b>
+    {filled ? <><Lock /><div className="s1">entered {px(k.qty)} · Take ½ / Exit to reduce</div></>
+      : <div className="s1">{mine('lots') ? <><span className="was">{isNum(posted.lots) ? plural(px(posted.lots), 'lot') : 'not stated'}</span> the post</> : h?.sizing?.line2 || (isNum(sh.lots) ? 'the post' : '')}</div>}
+    {ed.open === 'lots' && <OneEditor ed={ed} field="lots" label="lots" init={lotsNow ? String(isNum(sh.lots) ? sh.lots : lotsNow) : ''}
+      parse={(v) => (isNum(v) && Number(v) >= 1 ? Math.round(Number(v)) : null)} words={(x) => `size to ${plural(x, 'lot')}`} />}</>);
+  // targets
+  const tg = arr(h?.targets);
+  const targets = tile('targets', 'targets', 'targets', <>
+    <b><span className="v">{tg.length ? tg.map(px).join(' / ') : 'none'}</span>{mine('targets') && <Own />}</b>
+    <div className="s1">{mine('targets') && arr(posted.targets).length ? <><span className="was">{arr(posted.targets).map(px).join(' / ')}</span> the post · </> : ''}
+      {tg.length > 1 && h?.plan?.partial_at_t1 ? 'T1 half · T2 rest · ' : ''}{filled ? 'watched by the app' : mine('targets') ? 'yours' : 'the post'}</div>
+    {ed.open === 'targets' && <OneEditor ed={ed} field="targets" label="targets, comma separated" init={tg.join(', ')}
+      parse={(v) => { const xs = String(v).split(/[,/ ]+/).filter(Boolean).map(Number); return xs.length && xs.every((x) => x > 0) ? xs : null; }}
+      words={(x) => `targets to ${x.map(px).join(' / ')}`} />}</>);
+  const ts = tile('ts', null, zeroTarget(h) ? 'target' : 'time stop', <b><span className="v">{zeroTarget(h) ? '0 · hold to expiry' : h?.plan?.time_stop === null ? 'none' : hm12(h?.plan?.time_stop || '15:20')}</span></b>);
+  return <div className="tp-dec ed">{[side, entry, now, stop, expiry, size, targets, ts].filter(Boolean)}</div>;
+}
+
 export function Decoded({ h, onDone }) {
   const sh = h?.size_hint;
   const lotSize = h?.plan?.lot_size ?? h?.lot_size;
@@ -884,6 +1076,7 @@ function HintCard({ h, defLots, onDone, kinfo, onCompact }) {
   const kOn = !!(kinfo && kinfo.mode !== 'off' && h?.kite && (open || (k.state && k.state !== 'none')));
   const kLive = k.state && k.state !== 'none';
   const hasStory = arr(h?.story).length > 0;
+  const edOn = !!onDone && editState(h).open;          // ✎ the editable tiles while the hint is open (closed: the grid as before)
   const lotsN = kLive && isNum(k.lots) && Number(k.lots) > 0 ? Number(k.lots) : h?.taken && isNum(h?.lots) ? Number(h.lots) : null;
   const qtyN = kLive && isNum(k.qty) && Number(k.qty) > 0 ? Number(k.qty) : lotsN != null && isNum(h?.lot_size) ? lotsN * Number(h.lot_size) : null;
   const meta = [lotsN != null ? plural(px(lotsN), 'lot') : '', qtyN != null ? `${px(qtyN)} qty` : '', h?.expiry_label || (h?.expiry ? dayLabel(h.expiry) : '')].filter(Boolean).join(' · ');
@@ -932,7 +1125,7 @@ function HintCard({ h, defLots, onDone, kinfo, onCompact }) {
         <option value="">{h?.symbol ? 'change index…' : 'set index…'}</option>{['NIFTY', 'BANKNIFTY', 'FINNIFTY', 'MIDCPNIFTY', 'SENSEX', 'BANKEX'].map((x) => <option key={x} value={x}>{x}</option>)}</select>}
       <span className="who">{[h?.channel, when(h?.created ?? h?.posted_at)].filter(Boolean).join(' · ')}</span>
       {onCompact && <button type="button" className="tp-fl" onClick={onCompact} aria-label="fold back to one line">▴</button>}</div>
-    {hasStory ? <Story h={h} onDone={onDone} /> : <Decoded h={h} onDone={onDone} />}
+    {hasStory ? <Story h={h} onDone={onDone} /> : edOn ? <EditTiles h={h} onDone={onDone} /> : <Decoded h={h} onDone={onDone} />}
     <div className="tp-barl"><DistBar d={h?.dist} /><TargetBar h={h} /></div>
     {mismatch && <ShotLine h={h} busy={busy} onUse={useShot} onKeep={keepText} />}
     {kOn && <KiteCheck k={k} />}
@@ -944,7 +1137,7 @@ function HintCard({ h, defLots, onDone, kinfo, onCompact }) {
     </div>
     {fold.post && <div className="tp-sec"><div className="t">post text <span className="m">as received</span></div>
       {raw ? <div className="raw">{raw}</div> : <div className="raw dim">(no text)</div>}
-      {hasStory && <Decoded h={h} />}
+      {hasStory && (edOn ? <EditTiles h={h} onDone={onDone} /> : <Decoded h={h} />)}
       {!mismatch && <ShotLine h={h} busy={busy} onUse={useShot} onKeep={keepText} />}</div>}
     {fold.legs && secs.some((x) => x[0] === 'legs') && <div className="tp-sec"><div className="t">legs <span className="m">{kOn ? "the app's own Kite orders · one row each" : 'the trade facts'}</span></div>
       <PnlStrip s={ps} />

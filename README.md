@@ -2539,6 +2539,18 @@ into the poll's own plan step (`track.step_hint`) within about ¼ s.
   order on Kite (modify_stop's guards, the right side of the price, skipped when already there). The channel's SL, when
   it comes later, replaces it ("your 510 → 530 (the channel's)"). Both paths take the one Kite lock; the later change
   wins and the log shows the order; a stale set (the stop changed since the page loaded) is refused with the new value.
+- **✎ Editable card fields** (`backend/tips/edit.py`; `GET /api/tips/hints/{id}/edit` → `{rev, locked, resting,
+  expiries, channel_level}`, `PUT /api/tips/hints/{id}/edit {field, value, rev, confirm?}` → `{ok, hint, rev}` or 409
+  `{why}`): a pencil per value on the card's tiles while the hint is open. Before the fill: the entry (above / below /
+  at / zone / market + level), the stop, the targets (1–6, sorted in the trade's direction), the size (1–20 lots), the
+  expiry (a listed one) and the strike + CE / PE. After the fill the entry, the contract, the expiry and the size are
+  locked ("🔒 filled · cannot change"); the stop (Set stop's path: the SL order on Kite) and the targets stay editable.
+  Every edit is logged src "owner" ("owner: entry 690 → 672"), the value carries an "owner" chip with the post's value
+  struck through, and the plan is rebuilt (the record run restarted while it waits). With an entry armed, an edit of the
+  entry / contract / expiry / size needs the page's confirm: the resting order is cancelled and auto re-arms it by its
+  rules (click mode: place it again). The channel's SL still replaces an owner stop; a later bare-level correction of an
+  owner entry is kept aside ("the channel corrected to 680 · your entry 672 kept · tap to apply" — the card's apply) once
+  the reader calls `edit.correct_level_guarded`. A stale `rev` (the card changed since the pencil opened) is refused.
 - **The channel's adds** ("ADD MORE NEAR 125", "Add 2 lots near 660 if comes after activation", "we will add 2 more
   near 125") are decoded (`h["adds"]` on a call, `{action: add, lots, level}` in a follow-up) and ALWAYS logged on the
   card ("channel adds 2 lots near 660 · the app never adds unless kite_follow_adds is on") with one Telegram line. With

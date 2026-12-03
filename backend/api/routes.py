@@ -2187,6 +2187,50 @@ def tips_resume(hid: int):
     return _tips_act(tb.pause, hid, False, who="page")
 
 
+# --- ✎ the card's editable fields (backend/tips/edit.py): every edit src "owner", locked after the fill, a stale rev refused ---
+
+class TipsEdit(BaseModel):
+    field: str                                 # entry | stop | targets | lots | expiry | strike | opt_type | channel_level
+    value: Optional[Union[dict, list, float, str]] = None
+    rev: Optional[int] = None                  # edit.edit_rev as the page saw it (GET …/edit)
+    confirm: bool = False                      # the page's confirm: an armed entry is cancelled (and re-armed by auto)
+
+
+@router.get("/tips/hints/{hid}/edit")
+def tips_edit_view(hid: int):
+    """✎ The edit facts of a hint: {rev, locked (fields), resting (an armed entry), expiries (listed), channel_level}."""
+    from backend.tips import book as tb
+    from backend.tips import edit as te
+    h = tb.load(hid)
+    if not h:
+        raise HTTPException(404, f"no hint #{hid}")
+    return te.view(h)
+
+
+@router.put("/tips/hints/{hid}/edit")
+def tips_edit(hid: int, req: TipsEdit):
+    """✎ One plan value changed by you: {field, value, rev, confirm?} → {ok, hint, rev}. 409 {why}: stale rev, locked
+    after the fill ("filled · cannot change"), an armed entry without confirm ("cancel the resting order first"), over;
+    400 a bad value; 404."""
+    from fastapi.responses import JSONResponse
+    from backend.tips import book as tb
+    from backend.tips import edit as te
+    from backend.tips import kite_orders as ko
+    from backend.tips import track as tt
+    st = S()
+    h0 = tb.load(hid)
+    if not h0:
+        raise HTTPException(404, f"no hint #{hid}")
+    cl = ko.client_for(st.config, st, h0)
+    try:
+        h = te.edit(st.config, hid, req.field, req.value, rev=req.rev, confirm=req.confirm, who="page", client=cl)
+    except tb.TipsError as exc:
+        if exc.code == 409:
+            return JSONResponse(status_code=409, content={"why": str(exc), "detail": str(exc)})
+        _tips_err(exc)
+    return {"ok": True, "hint": tt.hint_view(h, config=st.config), "rev": te.edit_rev(h), "edit": te.view(h)}
+
+
 # --- ⚡ Tips → Kite orders (by your click, each through a confirm; backend/tips/kite_orders.py) ---
 
 class TipsKiteKill(BaseModel):

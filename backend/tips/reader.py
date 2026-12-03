@@ -365,7 +365,7 @@ def ingest(config, channel: str, post_id: int, posted_at, text: str, has_media: 
             filled = complete_plan(config, h, text, posted, act)   # "SL 410 / TGT 520/550/600+" posted after the call
             done = repeat_line(h, filled) if repeat else filled
             if fix:
-                done = correct_level(config, h, text, posted) or done
+                done = _correct_level_owner_aware(config, h, text, posted) or done
                 if (h.get("entry") or {}) != (before.get("entry") or {}) and (h.get("entry") or {}).get("corrected_from") is not None:
                     out["corrected"] = before                # ⚡ an armed Kite entry is re-checked (kite_after → kite_auto)
             if source == "import":
@@ -612,6 +612,13 @@ def _match_after(config, client, out: dict, text: str, push: bool) -> None:
         from backend.alerts import messages as msg
         h = bk.load(out["hint_id"]) or {}
         out["push"] = (out["push"][0], msg.tips_followup(h, text, out["line"], datetime.fromisoformat(out["at"]), out.get("act")))
+
+
+def _correct_level_owner_aware(config, h: dict, text: str, posted: datetime) -> Optional[str]:
+    """correct_level, except that an entry the owner set on the card is kept and the channel's level offered as the
+    card's Apply (backend/tips/edit.correct_level_guarded)."""
+    from backend.tips import edit as ed
+    return ed.correct_level_guarded(config, h, text, posted)
 
 
 def correct_level(config, h: dict, text: str, posted: datetime) -> Optional[str]:
@@ -1114,7 +1121,7 @@ def refollow(config, conn, row, text: str, at: datetime) -> Optional[dict]:
     filled = complete_plan(config, h, text, at, act)
     corrected = None
     if act.get("action") == "level":
-        fix = correct_level(config, h, text, at)
+        fix = _correct_level_owner_aware(config, h, text, at)
         if fix:
             bits.append(fix)
             if (h.get("entry") or {}) != (before.get("entry") or {}):
