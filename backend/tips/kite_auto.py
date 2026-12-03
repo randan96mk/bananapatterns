@@ -10,7 +10,8 @@
   follow     auto follows the channel on its own open Kite position: exit / SL hit / book full -> cancel the resting
              orders + MARKET exit; trail / TSL at cost -> the stop to cost (never lower for a buy); "modify SL to N" /
              "REST STOPLOSS N" -> the stop's trigger; book part -> half the open lots at market (one lot open:
-             kite_auto_book_part "channel" books it, "hold" keeps it for the target and moves the stop to cost). One
+             kite_auto_book_part "hold", the default, keeps it for the target and moves the stop to cost; "channel"
+             books it; a "book part" after a part booking never sells again: "part already booked"). One
              Telegram line each. In click mode these stay informational (you press the buttons).
   any mode   "add more near 440" is never an order ("add-on ignored (never averaged)"); avoid / cancel / not now / an
              SL hit or exit before the fill cancel an unfilled entry; "active" sends an armed_wait entry, or cancels a
@@ -325,6 +326,8 @@ def on_followup(config, client, hid: int, act: dict, text: str, now: Optional[da
     quote = (text or "").strip().replace("\n", " ")[:50]
     cl = ko.sim() if k.get("dry") else client
     auto = ko.mode(config) == "auto"
+    if a == "active" and (act or {}).get("from_cmp") and ((h.get("run") or {}).get("paused") or h.get("status") == "paused"):
+        return None                                     # 3 Dec: a bare "cmp N" on an avoided call arms nothing
     with ko._LOCK:
         if a == "add":
             if act.get("size_lots"):                    # 📏 "2 lots\n\nAdd 2 lots near 700": the size first, then the add
@@ -511,6 +514,15 @@ def _to_cost(config, cl, h: dict, now: datetime, why: str) -> str:
     return f"stop → cost {pl.fmt(px)}"
 
 
+def part_booked(k: dict) -> bool:
+    """A part of this position was already booked (the marker set on a part fill, or a filled partial exit: realised
+    with qty still open below qty)."""
+    if k.get("part_booked_at"):
+        return True
+    q, qo = int(k.get("qty") or 0), int(k.get("qty_open") or 0)
+    return 0 < qo < q and float(k.get("realised") or 0.0) > 0
+
+
 def _follow_open(config, cl, h: dict, act: dict, quote: str, now: datetime, notify: bool) -> Optional[str]:
     k = ko.kstate(h)
     a = act.get("action")
@@ -548,6 +560,13 @@ def _follow_open(config, cl, h: dict, act: dict, quote: str, now: datetime, noti
         ko.after_event(config, h, now, notify)
         return out
     if a == "partial":
+        if part_booked(k):                              # 3 Dec #65: the channel's repost of "book part" never sells again
+            sp = k.get("stop_px")
+            at_cost = sp is not None and k.get("entry_px") is not None and abs(float(sp) - float(k["entry_px"])) < 1e-6
+            out = f"part already booked · rest trails{' at cost' if at_cost else ''} (stop {pl.fmt(sp)})"
+            ko.save_kite(h)
+            _line(config, h, now, f'the channel "{quote}" · {out}', notify, "part")
+            return out
         lot = int(h.get("lot_size") or 1)
         open_lots = int(k["qty_open"]) // lot
         if open_lots > 1:
@@ -578,7 +597,7 @@ def _follow_open(config, cl, h: dict, act: dict, quote: str, now: datetime, noti
             _line(config, h, now, f'followed the channel "{quote}" · {out}', notify, "part")
             ko.after_event(config, h, now, notify)
             return out
-        if open_lots == 1 and str(getattr(config.tips, "kite_auto_book_part", "channel")) == "channel":
+        if open_lots == 1 and str(getattr(config.tips, "kite_auto_book_part", "hold")) == "channel":
             k["exit_why"] = "the channel's book part (one lot: booked)"
             ko.save_kite(h)
             ko.exit_now(config, cl, hid, now=now, by="auto", notify=False, why="book part with one lot open: the lot is booked")

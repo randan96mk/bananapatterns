@@ -1747,6 +1747,7 @@ def _apply(config, client, h: dict, rs: list[dict], now: datetime) -> list[str]:
         else:
             text += f" · {rupees(pnl, sign=True)}"
             if k["qty_open"] > 0 and leg == "exit":                 # a part booked: the rest's orders never oversell
+                k["part_booked_at"] = now.isoformat(timespec="seconds")     # 3 Dec: a repeated "book part" never books again
                 rs2 = _resize(client, h, now)
                 if rs2:
                     text += f" · {k['qty_open']} left · " + ", ".join(rs2)
@@ -2667,7 +2668,7 @@ def auto_guards(config, now: datetime) -> list[dict]:
     from backend.tips import kite_auto as ka
     mx = int(getattr(config.tips, "kite_auto_max_open", 1))
     n = ka.open_count()
-    bp = getattr(config.tips, "kite_auto_book_part", "channel")
+    bp = getattr(config.tips, "kite_auto_book_part", "hold")
     closed = ka.day_closed(now)
     day = [_g(False, f"auto: the channel closed the day at {closed.get('at_label')} · nothing new armed today · a new call re-opens it", "day_closed")] if closed else []
     return day + [_g(n < mx, f"auto: open at once {n} of {mx} · a second hint waits", "auto_open"),
@@ -2700,7 +2701,7 @@ def lite(config, now: Optional[datetime] = None, rows: Optional[list] = None, us
                        "lots": int(c.lots), "lot_multiplier": int(getattr(c, "kite_lot_multiplier", 1) or 1),
                        "default_stop": int(getattr(c, "kite_default_stop", 0) or 0)},
             "window": window_text(config), "product": c.kite_product, "day_closed": _day_closed(now),
-            "auto": {"max_open": int(getattr(c, "kite_auto_max_open", 1)), "book_part": getattr(c, "kite_auto_book_part", "channel"),
+            "auto": {"max_open": int(getattr(c, "kite_auto_max_open", 1)), "book_part": getattr(c, "kite_auto_book_part", "hold"),
                      "line": "auto: entries armed on the level / the channel's activation · SL on the fill · targets watched by the app · the channel's exits followed · you are told"}
             if mode(config) == "auto" else None}
 

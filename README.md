@@ -2347,7 +2347,7 @@ stays the morning dry-run skip.
 | `kite_loss_cap` | 6,000 | Realised ₹ loss a day from these orders; at or past it no new entry that day. |
 | `kite_entry_from` / `kite_entry_until` | 09:20 / 14:30 | Kite entries only in this window (HH:MM; shown 12-hour). Exits are never blocked. |
 | `kite_auto_max_open` | 1 | Auto: Kite hints open (armed or entered) at once; a second qualifying hint waits and is armed when the first closes. |
-| `kite_auto_book_part` | channel | Auto, "book part" with ONE lot open: `channel` = book it at market (the channel's "you can book now") · `hold` = keep it for the target, the stop to cost. |
+| `kite_auto_book_part` | hold | Auto, "book part" with ONE lot open: `hold` = keep it for the target, the stop to cost (default since 3 Dec) · `channel` = book it at market (the channel's "you can book now"). A "book part" on a position that already had a part booked never sells again ("part already booked · rest trails at cost"). |
 | `vision` | off | 📷 Read the channel's screenshots on this server with RapidOCR (nothing leaves the server). Off = no download, no read. |
 | `vision_mode` | report | 📷 `report`: a strike mismatch is shown on the card, pushed and on Home · `check`: also, auto does not arm the hint and an armed Kite entry is cancelled until you pick the strike. |
 

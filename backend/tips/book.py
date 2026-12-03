@@ -850,6 +850,8 @@ def channel_action(config, h: dict, act: dict, text: str, now: datetime, ltp: Op
     elif a == "wait":
         v = act.get("value")
         out = f"the channel says wait · cmp {pl.fmt(v)} · no action" if v is not None else "the channel says wait · no action"
+    elif a == "active" and act.get("from_cmp") and any(r and r.get("paused") for r in (run, (pos or {}).get("run"))):
+        out = "noted (paused · the channel said avoid)"     # 3 Dec: a bare "Cmp 663" never un-pauses an avoided call
     elif a == "active":
         for r in (run, (pos or {}).get("run")):
             if r:

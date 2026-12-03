@@ -73,7 +73,7 @@ def activation_fill(**kw):
 # --- 1 · followup_action / strong_kind --------------------------------------------------------------------------------------
 
 @pytest.mark.parametrize("text, act, kind", [
-    ("cmp 550", {"action": "active", "value": 550.0}, "active"),
+    ("cmp 550", {"action": "active", "value": 550.0, "from_cmp": True}, "active"),
     ("Cmp near 550 wait for level to cross", {"action": "wait", "value": 550.0}, "wait"),
     (WAIT30, {"action": "wait", "value": 550.0}, "wait"),
     ("active, wait for 2 lots", {"action": "active", "value": None}, "active"),
