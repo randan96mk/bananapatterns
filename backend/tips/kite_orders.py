@@ -465,7 +465,7 @@ def guards(config, client, h: dict, lots: Optional[int], now: Optional[datetime]
         return out
     lots = int(lots or 0)
     plan = h.get("plan") or {}
-    ok_plan = bool(plan.get("ok")) and bool(h.get("tradingsymbol")) and bool(h.get("lot_size")) and bool(plan.get("targets"))
+    ok_plan = bool(plan.get("ok")) and bool(h.get("tradingsymbol")) and bool(h.get("lot_size"))     # a target is never required by hand (3 Dec #64)
     live = k["state"] in WORKING
     dry = is_dry(client)
     mine = [r for r in rows_for(h["id"]) if r["status"] != "voided" and is_dry_row(r) == dry]
@@ -479,8 +479,8 @@ def guards(config, client, h: dict, lots: Optional[int], now: Optional[datetime]
     if ok_plan and lots >= 1:                     # 📏 the per-trade risk guard (every mode): the loss at the stop ≤ kite_risk_per_trade
         rg = sizing.check(config, h, lots, bk.last_ltp(h))
         out.append(_g(not rg["held"], sizing.guard_text(rg), "risk"))
-    out.append(_g(ok_plan, "a complete plan (stop + target), a contract and a lot size" if ok_plan else
-                  "no complete plan: " + (plan.get("why") or ("no contract" if not h.get("tradingsymbol") else "no target" if not plan.get("targets") else "no lot size")), "plan"))
+    out.append(_g(ok_plan, ("a plan (entry + stop), a contract and a lot size" + ("" if plan.get("targets") else " · no target: trail and time stop only")) if ok_plan else
+                  "no complete plan: " + (plan.get("why") or ("no contract" if not h.get("tradingsymbol") else "no lot size")), "plan"))
     out.append(_g(not live and not filled_before and not mixed, "one Kite position per hint · never averaged · never re-entered after a stop"
                   if not (live or filled_before or mixed) else ("already on Kite · never averaged" if live else mixed or "already traded on Kite · never re-entered"), "one"))
     out.append(_g(h.get("status") not in ("closed", "expired"), "the hint is still open" if h.get("status") not in ("closed", "expired")

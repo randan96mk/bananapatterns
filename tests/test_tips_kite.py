@@ -205,6 +205,7 @@ def test_every_guard(pushed):
     hid2 = seed(c, b, BN12.replace("50300", "51000"), "10:30", 2)["hint_id"]
     with pytest.raises(TipsError, match="entries today 1 of 1"):
         ko.place_entry(c, b, hid2, 1, now=at("10:40"))
+    c.tips.kite_default_stop = 0                                            # no provisional stop: a call with no SL has no plan
     hid3 = seed(c, b, NOPLAN, "10:31", 3)["hint_id"]
     g = texts(at("10:40"), h=bk.load(hid3))
     assert not g["plan"]["ok"] and g["plan"]["text"].startswith("no complete plan")
