@@ -2017,6 +2017,9 @@ reads its tables. Every number comes from code (quotes); the channel's "target d
   it is a new call itself. A follow-up carrying the stop / targets the call lacked ("BUY SENSEX 82000 CE NEAR 460" then
   "SL 410 / TGT 520/550/600+" as a reply) completes the hint: the plan is rebuilt and the record run restarts (`complete_plan`),
   the line says "plan completed: stop 410 · targets 520/550/600+".
+  **Edits** (3 Dec): a call-post edit keeps the SL / targets / size / adds that later posts supplied unless the edited
+  text states them; an edited follow-up (or chatter) post is re-read for its plan pieces only (never a result / exit
+  twice); a typo target ("Tgt 635/690/73" on a 572 entry: under 0.2× or over 5× the entry) is dropped alone and noted.
   **Strong follow-ups by code** (before the model): avoid / not active / don't take / cancel, active / "cmp N", a result
   (tgt N done, targets done, SL hit, century, all tgt done), a booking (book / exit / trail / TSL / NPNL) and a bare
   "wait" / "wait for next level" (logged, no action). Results and bookings go to the newest hint filled / armed / with
