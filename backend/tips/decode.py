@@ -251,6 +251,22 @@ def order_targets(tg: list, side: Optional[str]) -> tuple[list, Optional[list]]:
     return (want, list(tg)) if want != list(tg) else (list(tg), None)
 
 
+def plausible_targets(tg: list, ref) -> tuple[list, list]:
+    """🎯 (the targets within 0.2× – 5× of the entry `ref`, the ones outside it): "635/690/73" on a 572 entry ->
+    ([635, 690], [73]), a typo dropped ALONE. No ref: (tg, [])."""
+    if not ref or not tg:
+        return list(tg or []), []
+    r = float(ref)
+    keep = [t for t in tg if t is None or 0.2 * r <= float(t) <= 5 * r]
+    return keep, [t for t in tg if t is not None and not 0.2 * r <= float(t) <= 5 * r]
+
+
+def typo_note(dropped: list) -> str:
+    """"73 ignored (looks like a typo)"."""
+    from backend.tips.plan import fmt
+    return "/".join(fmt(t) for t in dropped) + " ignored (looks like a typo)"
+
+
 def reorder_note(posted: list) -> str:
     """"targets re-ordered (posted 695/640/690)"."""
     from backend.tips.plan import fmt
@@ -416,6 +432,11 @@ def decode(text: str, posted_at, fill: Optional[Callable[[str, list], dict]] = N
     out["entry"] = entry
     if entry["mode"] != "market":
         decoded["entry"] = "code"
+    ref = entry.get("lo") or entry.get("hi")
+    if tg and entry.get("level_kind") == "premium" and ref:     # 🎯 "TGT 635/690/73": the typo alone is dropped
+        keep, drop = plausible_targets(tg, ref)
+        if drop and any(t is not None for t in keep):
+            tg, out["targets"], out["targets_typo"] = keep, keep, drop
     side, how = _side(text, tg, entry.get("lo"))
     if side:
         out["side"], decoded["side"] = side, how

@@ -562,6 +562,7 @@ class TipsConfig:
                                            # for the channel's SL); the channel's SL replaces it when it comes
     kite_t2_part: str = "all"              # 🎯 at T2 when the post names a 3rd target: all = close at T2 (today's rule) | half =
                                            # floor(open lots ÷ 2) | one = one lot; the rest rides to T3 with the stop at T1
+    kite_auto_needs_target: bool = False   # auto arms only once the channel's targets are in (off: entry + stop is enough; a manual take never needs one)
     kite_follow_adds: bool = False         # follow the channel's "add 2 lots near 660": ONE extra LIMIT after the fill (opt-in)
     kite_level_check: bool = True          # 🔎 a premium level under ¼ or over 4× the live premium (or under ¼ of the channel's
                                            # SL / first target) waits for the channel's correction: nothing arms, no "entry reached"

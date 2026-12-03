@@ -815,8 +815,10 @@ def complete_plan(config, h: dict, text: str, posted: datetime, act: Optional[di
     if not tg and not h.get("targets"):
         tg = flt.bare_targets(text, h) or []            # 🎯 "625/660/700/750/800" alone: the call's targets
     ref = (h.get("entry") or {}).get("lo") or (h.get("entry") or {}).get("hi")
-    if ref and tg and any(t < 0.2 * ref for t in tg):                 # a target far under the entry is a count, not a price
-        tg = []
+    tg_typo = None
+    if ref and tg:                                      # a target far under (or over) the entry is a count / a typo, not a price:
+        keep, drop = dc.plausible_targets(tg, ref)      # dropped ALONE ("635/690/73" -> 635/690); none plausible -> nothing set
+        tg, tg_typo = keep, (dc.typo_note(drop) if drop and keep else None)
     tg, posted_tg = dc.order_targets(tg, h.get("side") or d.get("side"))   # 🎯 "TGT 695/640/690" on a buy: 640/690/695
     had_stop = ((h.get("stop") or {}).get("kind") or "none") != "none"
     had_tg = bool(h.get("targets"))
@@ -831,14 +833,15 @@ def complete_plan(config, h: dict, text: str, posted: datetime, act: Optional[di
             bits.append(f"stop {pl.fmt(st['value'])}")
     if tg and not had_tg:
         h["targets"], h["open_ended"] = tg, bool(d.get("open_ended"))
-        bits.append("targets " + "/".join(pl.fmt(t) for t in tg) + ("+" if d.get("open_ended") else ""))
+        bits.append("targets " + "/".join(pl.fmt(t) for t in tg) + ("+" if d.get("open_ended") else "") + (f" · {tg_typo}" if tg_typo else ""))
         if posted_tg:
             h["targets_posted"] = posted_tg
             bits.append(dc.reorder_note(posted_tg))
     elif tg and had_tg and tg != list(h.get("targets") or []) and flt.recent_targets(h, posted):
         old_tg = "/".join(pl.fmt(t) for t in h["targets"])      # the channel's correction a moment after its own targets post
         h["targets"], h["open_ended"] = tg, bool(d.get("open_ended"))
-        bits.append(f"targets revised {old_tg} → " + "/".join(pl.fmt(t) for t in tg) + ("+" if d.get("open_ended") else ""))
+        bits.append(f"targets revised {old_tg} → " + "/".join(pl.fmt(t) for t in tg) + ("+" if d.get("open_ended") else "")
+                    + (f" · {tg_typo}" if tg_typo else ""))
         if posted_tg:
             h["targets_posted"] = posted_tg
             bits.append(dc.reorder_note(posted_tg))
@@ -895,6 +898,8 @@ def new_hint(config, conn, channel: str, post_id: int, posted: datetime, text: s
         bk.event(h, posted, f"⚠ {h['stop_note']}", "code")
     if h.get("targets_posted"):                         # 🎯 "TGT 695/640/690" on a buy: sorted, the posted order on the card
         bk.event(h, posted, f"🎯 {dc.reorder_note(h['targets_posted'])}", "code")
+    if d.get("targets_typo"):                           # 🎯 "TGT 635/690/73": the typo dropped alone
+        bk.event(h, posted, "🎯 targets " + "/".join(pl.fmt(t) for t in h.get("targets") or []) + f" · {dc.typo_note(d['targets_typo'])}", "code")
     for a in h.get("adds") or []:                       # 📏 the call's own add: always on the card, never an order by default
         bk.event(h, posted, add_line(config, a), "code")
     for k in ("taken", "tracked", "open_ended"):
@@ -928,8 +933,11 @@ def add_line(config, a: dict) -> str:
 
 def edited(config, channel: str, post_id: int, text: str, at: Optional[datetime] = None, client=None) -> Optional[dict]:
     """An edit: the text is replaced (the old one kept in the hint's events); a hint not yet taken or filled is decoded
-    and planned again."""
+    and planned again, keeping what LATER posts supplied (the channel's SL, targets, size, adds) unless the edited text
+    states that field itself. An edited follow-up (or chatter) post is re-read for its plan pieces only (stop, targets,
+    size, add, level), never for a result / exit."""
     at = at or datetime.now(IST)
+    fu = None
     with get_db() as conn:
         row = conn.execute("SELECT * FROM tips_posts WHERE channel = ? AND post_id = ?", (channel.lower(), int(post_id))).fetchone()
         if not row:
@@ -941,22 +949,130 @@ def edited(config, channel: str, post_id: int, text: str, at: Optional[datetime]
             bk.event(h, at, f'the channel edited the post (was: "{(row["text"] or "")[:80]}")', "channel")
             if not h.get("taken") and (h.get("run") or {}).get("state", "waiting") == "waiting" and h["status"] in ("new", "waiting", "paused"):
                 d = dc.decode(text, datetime.fromisoformat(h["posted_at"]))
+                keep, kept = later_fields(h, dc.decode(row["text"] or "", datetime.fromisoformat(h["posted_at"])), d)
                 for k in ("symbol", "side", "instrument", "strike", "opt_type", "expiry", "expiry_src", "entry", "stop", "targets",
                           "open_ended", "size_hint", "decoded", "adds", "targets_posted"):
                     h[k] = d.get(k)
+                h.update(keep)
+                if kept:
+                    bk.event(h, at, "post edited · kept " + " and ".join(kept) + " from the later posts", "code")
                 h["raw_edited"] = text
                 tr.resolve(h, None, datetime.fromisoformat(h["posted_at"]).date())
                 h["plan"] = pl.build(h, config.tips, datetime.fromisoformat(h["posted_at"]))
                 h["run"] = pl.new_run(h["plan"])
                 conn.execute("UPDATE tips_hints SET raw = ? WHERE id = ?", (text, h["id"]))
             bk.save(h, conn)
+        elif row["kind"] in ("follow_up", "chatter"):
+            fu = refollow(config, conn, row, text, at)
     if row["hint_id"] and row["kind"] == "hint":                  # ⚡ an armed Kite entry is checked against the new text
         try:
             from backend.tips import kite_auto as ka
             ka.on_edited(config, client if client is not None else ka.app_client(), row["hint_id"], before, at)
         except Exception:
             logger.exception("Tips Kite edit check failed")
-    return {"post_id": post_id, "hint_id": row["hint_id"]}
+    if fu:
+        refollow_after(config, client, fu, text, at)
+    return {"post_id": post_id, "hint_id": (fu or {}).get("hint_id") or row["hint_id"]}
+
+
+def later_fields(h: dict, old: dict, d: dict) -> tuple[dict, list]:
+    """The call-post edit: the hint's fields that LATER posts supplied (not the call's old text) and the edited text does
+    not state itself -> ({field: value} to keep, the event bits). Your stop is kept unless the text has an SL."""
+    keep, bits = {}, []
+    st = h.get("stop") or {}
+    src = pl.stop_src(st)
+    if (d.get("stop") or {}).get("kind", "none") == "none" and (
+            src == "owner" or (src == "channel" and (old.get("stop") or {}).get("value") != st.get("value"))):
+        keep["stop"] = st
+        bits.append(("your SL " if src == "owner" else "the channel's SL ") + pl.fmt(st.get("value")))
+    tg = [t for t in (h.get("targets") or []) if t is not None]
+    if tg and not [t for t in (d.get("targets") or []) if t is not None] and list(old.get("targets") or []) != list(h.get("targets") or []):
+        keep.update(targets=h.get("targets"), open_ended=h.get("open_ended"), targets_posted=h.get("targets_posted"))
+        bits.append("targets " + "/".join(pl.fmt(t) for t in tg) + ("+" if h.get("open_ended") else ""))
+    if h.get("size_hint") and not d.get("size_hint") and old.get("size_hint") != h.get("size_hint"):
+        keep["size_hint"] = h["size_hint"]
+        bits.append(f"size {h['size_hint'].get('lots') or h['size_hint'].get('qty')}" + (" lots" if h["size_hint"].get("lots") else ""))
+    lv = {a.get("level") for a in (old.get("adds") or []) + (d.get("adds") or []) if isinstance(a, dict)}
+    extra = [a for a in (h.get("adds") or []) if isinstance(a, dict) and a.get("level") not in lv]
+    if extra:
+        keep["adds"] = list(d.get("adds") or []) + extra
+        bits.append("the add near " + "/".join(pl.fmt(a["level"]) for a in extra))
+    return keep, bits
+
+
+REFOLLOW_ACTS = (None, "price", "note", "stop", "size", "add", "level")    # plan pieces only: never a result / an exit twice
+
+
+def refollow(config, conn, row, text: str, at: datetime) -> Optional[dict]:
+    """✏ An edited follow-up (or chatter) post: the plan pieces re-read from the NEW text for its hint (complete_plan /
+    channel_stop_of / resize_hint / keep_add / a level correction), never a result / exit action. A chatter post that
+    now reads as a plan post ("Tgt 600/650") is linked to the call it completes. The facts for refollow_after, or None."""
+    posted = datetime.fromisoformat(row["posted_at"])
+    if posted.tzinfo is None:
+        posted = posted.replace(tzinfo=IST)
+    hid = row["hint_id"]
+    if not hid:
+        hints = [x for x in bk.open_hints(row["channel"], conn) if x["posted_at"][:10] == posted.date().isoformat() or x.get("status") in bk.OPEN_STATUSES]
+        hid = flt.plan_post(text, hints, posted) or flt.level_post(text, hints, posted)
+        if not hid:
+            return None
+        conn.execute("UPDATE tips_posts SET kind = 'follow_up', hint_id = ? WHERE id = ?", (hid, row["id"]))
+    h = bk.load(hid, conn)
+    if not h:
+        return None
+    was = f'the channel edited a follow-up (was: "{(row["text"] or "")[:80]}")'
+    act = pl.followup_action(text)
+    if act.get("action") not in REFOLLOW_ACTS:
+        bk.event(h, at, f"{was} · {act.get('action')} not acted on again", "channel")
+        bk.save(h, conn)
+        return None
+    if flt.level_post(text, [h], posted) == h["id"]:
+        lv = dc.level_of(text) or {}
+        act = {"action": "level", "mode": lv.get("mode"), "lo": lv.get("lo"), "hi": lv.get("hi")}
+    before = {k: (dict(h[k]) if isinstance(h.get(k), dict) else h.get(k)) for k in ("symbol", "strike", "opt_type", "entry")}
+    ok0 = bool((h.get("plan") or {}).get("ok"))
+    bits = []
+    kept = keep_add(config, h, act, at)
+    cst = channel_stop_of(h, text, at, act)
+    if cst is not None and pl.stop_typo(h, cst, fill_px(h), last_px(h)):
+        bits.append(pl.stop_typo_line(h, pl.stop_typo(h, cst, fill_px(h), last_px(h))))
+        cst = None
+    filled = complete_plan(config, h, text, at, act)
+    corrected = None
+    if act.get("action") == "level":
+        fix = correct_level(config, h, text, at)
+        if fix:
+            bits.append(fix)
+            if (h.get("entry") or {}) != (before.get("entry") or {}):
+                corrected = before
+    sz = resize_hint(config, h, act, at)
+    bits = [b for b in (filled, kept, sz, *bits) if b]
+    bk.event(h, at, f'{was} · now "{text[:80]}"' + (f" · {' · '.join(bits)}" if bits else ""), "channel")
+    bk.save(h, conn)
+    return {"hint_id": hid, "act": act, "stop": cst, "corrected": corrected, "line": " · ".join(bits) or None,
+            "completed": bool(filled) and not ok0 and bool((h.get("plan") or {}).get("ok")), "changed": bool(bits or cst is not None)}
+
+
+def refollow_after(config, client, fu: dict, text: str, at: datetime) -> None:
+    """After the edit is stored: the channel's SL (book.channel_stop, the Kite lock), a corrected level re-checked, the
+    hint armed when it is now placeable (auto); the "plan completed" line pushed only when the plan became complete."""
+    from backend.tips import kite_auto as ka
+    from backend.tips import kite_orders as ko
+    hid = fu["hint_id"]
+    fresh = (datetime.now(IST) - at).total_seconds() <= PUSH_MAX_AGE_S
+    cl = client if client is not None else ka.app_client()
+    try:
+        if fu.get("stop") is not None:
+            bk.channel_stop(config, hid, fu["stop"], text, at, client=cl, kite=fresh and ko.mode(config) != "off", notify=False)
+        if fu.get("completed") and fresh and config.tips.push_followups:
+            from backend.alerts import messages as msg
+            bk.push(config, f"tips|fu|edit|{hid}|{at.isoformat(timespec='seconds')}", msg.tips_followup(bk.load(hid) or {}, text, fu["line"], at, fu["act"]))
+        if fresh and fu.get("corrected"):
+            ka.on_edited(config, cl, hid, fu["corrected"], at, notify=False, why="the channel's correction")
+        if fresh and fu.get("changed") and ko.mode(config) != "off":
+            ka.on_new(config, cl, hid, at, notify=bool(fu.get("completed")))
+    except Exception:
+        logger.exception("Tips: the edited follow-up not re-read on Kite")
 
 
 def deleted(channel: Optional[str], post_ids: list, at: Optional[datetime] = None) -> int:

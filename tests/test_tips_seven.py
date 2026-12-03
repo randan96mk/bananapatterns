@@ -250,3 +250,22 @@ def test_a_refused_stop_on_the_fill_places_the_provisional_at_once(pushed, monke
     reply(c, w, s, 3, "12:23", "sl 520", 1)                                   # the channel's SL replaces the provisional
     h = bk.load(hid)
     assert h["stop"]["value"] == 520 and h["stop"]["src"] == "channel" and h["kite"]["legs"]["stop"]["trigger"] == 520
+
+
+# --- 3 Dec #64: a missing target never locks the owner out; auto's need for one is a switch --------------------------------
+
+def test_a_manual_take_never_needs_a_target_and_auto_waits_only_when_told(pushed):  # noqa: F811
+    from backend.tips import kite_auto as ka
+    from backend.tips import kite_orders as ko
+    c, w, s = auto_setup()
+    hid = post(c, w, s, 1, "12:54", "Buy SENSEX 82300 ce above 572\n\n2 lots")["hint_id"]
+    post(c, w, s, 2, "12:54", "Sl 500")                                    # the channel's SL, no targets yet
+    h = bk.load(hid)
+    assert h["plan"]["ok"] and not h["plan"].get("targets")
+    g = {x["key"]: x for x in ko.guards(c, s, h, 2, t19("12:55"), "entry")}
+    assert g["plan"]["ok"] and "no target: trail and time stop only" in g["plan"]["text"]   # by hand: allowed
+    assert ka.placeable(h, c) is None                                      # auto (default): entry + stop is enough
+    c.tips.kite_auto_needs_target = True
+    assert ka.placeable(h, c) == "no target (kite_auto_needs_target)"      # the switch: auto waits for the targets
+    g2 = {x["key"]: x for x in ko.guards(c, s, h, 2, t19("12:55"), "entry")}
+    assert g2["plan"]["ok"]                                                # the switch never blocks a manual take

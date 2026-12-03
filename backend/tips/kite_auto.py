@@ -107,8 +107,9 @@ def reopen_day(conn, hid: int, at: datetime) -> Optional[str]:
 
 # --- auto: arm -----------------------------------------------------------------------------------------------------------
 
-def placeable(h: dict) -> Optional[str]:
-    """None when the hint can go to Kite (a complete plan, a contract, a lot size, a target), else why not."""
+def placeable(h: dict, config=None) -> Optional[str]:
+    """None when the hint can go to Kite (a complete plan, a contract, a lot size; a target only when
+    tips.kite_auto_needs_target is on, 3 Dec #64), else why not."""
     plan = h.get("plan") or {}
     if not plan.get("ok"):
         return f"no plan: {plan.get('why') or 'not decoded'}"
@@ -116,8 +117,8 @@ def placeable(h: dict) -> Optional[str]:
         return f"no contract: {h.get('untracked_why') or 'no instrument'}"
     if not h.get("lot_size"):
         return "no lot size"
-    if not plan.get("targets"):
-        return "no target"
+    if not plan.get("targets") and bool(getattr(getattr(config, "tips", None), "kite_auto_needs_target", False)):
+        return "no target (kite_auto_needs_target)"
     return None
 
 
@@ -205,7 +206,7 @@ def auto_arm(config, client, h: dict, now: Optional[datetime] = None, notify: bo
     plan = h.get("plan") or {}
     if plan.get("day") and plan["day"] != now.date().isoformat():
         return None                                      # planned for another day (a post after the close: the next open)
-    why = placeable(h)
+    why = placeable(h, config)
     if why:
         _note(config, h, "plan", why, now, notify)
         return None

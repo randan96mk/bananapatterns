@@ -606,9 +606,9 @@ def test_a_rest_stop_is_never_lowered_and_hold_moves_it(pushed):
 
 
 def test_the_channel_closes_the_day_and_a_new_call_reopens_it(pushed):
-    c, w, s = auto_setup(kite_auto_max_open=5)
+    c, w, s = auto_setup(kite_auto_max_open=5, kite_auto_needs_target=True)
     w.prices.update({S82200: 545.0, S82400: 280.0})
-    h1 = post(c, w, s, 1, "13:00", "BUY SENSEX 82200 CE NEAR 530-540")["hint_id"]     # no stop / target yet: not placeable
+    h1 = post(c, w, s, 1, "13:00", "BUY SENSEX 82200 CE NEAR 530-540")["hint_id"]     # no target yet: not placeable (the switch)
     assert bk.load(h1)["kite"]["state"] in ("none", None) if bk.load(h1).get("kite") else True
     r = post(c, w, s, 2, "13:07", "Temporarily close the day")
     assert r.get("day_closed") and ka.day_closed(t19("13:08"))["at_label"] == "1:07 PM"

@@ -164,7 +164,7 @@ def test_the_call_message_plan_once_provisional_stop_and_auto_off(pushed):
 
 
 def test_auto_the_call_carries_its_state_then_plan_completed_and_armed_is_one_line(pushed):
-    c, w, s = auto_setup()
+    c, w, s = auto_setup(kite_auto_needs_target=True)             # stages "waits for the plan" until the targets come
     w.prices[S82400] = 280.0
     r = post(c, w, s, 1, "13:52", "BUY SENSEX 82400 PE ABOVE 306\nSL 250")
     hid = r["hint_id"]

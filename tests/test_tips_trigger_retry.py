@@ -55,6 +55,7 @@ def refuse_sl(monkeypatch, why, times=10 ** 6):
 
 
 def three_posts(c, w, client, tick_px=669.9, hhmm="14:14"):
+    c.tips.kite_auto_needs_target = True                                   # these tests stage on "no target: not armed"
     hid = post(c, w, client, 1, "14:12", CALL)["hint_id"]
     w.prices[S82300] = tick_px
     tr.poll(c, w, t19("14:13"))                                            # the stored tick under the level

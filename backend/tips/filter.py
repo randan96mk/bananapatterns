@@ -179,6 +179,14 @@ def bare_targets(text: str, h: Optional[dict] = None) -> Optional[list]:
     if not BARE_TARGETS.fullmatch(t):
         return None
     xs = [pl._val(x) for x in re.findall(r"\d+(?:\.\d+)?", t)]
+    if h is not None:                                     # 🎯 "635/690/73": a typo checked apart (complete_plan drops it alone)
+        e = h.get("entry") or {}
+        ref = pl.entry_level(h) or e.get("hi") or e.get("lo")
+        if not ref:
+            return None
+        keep, drop = dc.plausible_targets(xs, ref)
+        if drop and len(keep) >= 2:
+            return xs if bare_targets(" ".join(str(x) for x in keep), h) else None
     up = all(b > a for a, b in zip(xs, xs[1:]))
     if len(xs) < 2 or not (up or all(b < a for a, b in zip(xs, xs[1:]))):
         return None
