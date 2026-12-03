@@ -584,6 +584,11 @@ class TipsConfig:
     ai_grade: bool = True                  # the call grade A–D by code (the channel's record + the shape) and one [AI] read line
     ai_preflight: bool = False             # a pre-flight read of the post vs the decoded plan as a hint is armed (never delays the arm)
     ai_weekly: bool = True                 # the weekly channel profile, Sunday 7:05 PM (Research › Tips › Track)
+    # 📡 the Kite WebSocket quote stream (backend/tips/stream.py): off = the 5 s quote poll only (as before). On: one
+    # WebSocket per app feeds the open hints' quotes into the same plan step within ~¼ s; the poll stays the fallback
+    # and takes a hint back within one pass when its ticks stop. Kite allows 3 WebSockets per API key.
+    quote_stream: bool = False
+    stream_max: int = 200                  # instruments on the stream at most (1 … 3000); hints over it stay on the poll
 
 
 TIPS_KITE_MODES = ("off", "dry", "click", "auto")
@@ -687,6 +692,9 @@ def check_tips(sec: "TipsConfig") -> None:
     if not (1 <= int(getattr(sec, "kite_exit_on_not_active_min", 10)) <= 30):
         raise ValueError("kite_exit_on_not_active_min must be 1 … 30 (minutes)")
     sec.kite_exit_on_not_active_min = int(getattr(sec, "kite_exit_on_not_active_min", 10))
+    if not (1 <= int(getattr(sec, "stream_max", 200)) <= 3000):
+        raise ValueError("stream_max must be 1 … 3000 (instruments on the quote stream)")
+    sec.stream_max = int(getattr(sec, "stream_max", 200))
     from backend.tips import sizing                  # 📏 lots × lot size × the usual stop distance vs the risk / loss caps
     bad = sizing.check_settings(sec)
     if bad:

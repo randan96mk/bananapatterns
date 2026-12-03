@@ -53,6 +53,8 @@ class AppState:
         self.tips_kite = None                 # ⚡ backend.tips.kite_orders.Syncer, set at startup
         self.market = None                    # 📈 backend.market.reads.MarketService, set at startup
         self.crypto = None                    # ₿ backend.crypto.feed.CryptoService, set at startup (alerts only)
+        self.tips_stream = None               # 📡 backend.tips.stream.Stream, only while tips.quote_stream is on
+        self.tips_stream_ok = False           # 📡 this process runs the Tips threads (set at startup)
 
     @property
     def ticker(self):
@@ -110,6 +112,14 @@ class AppState:
                     logger.exception("Follow update failed")
             return out
 
+    def poke_stream(self) -> None:
+        """📡 A Kite token set or cleared: the quote stream (when on) opens / closes / reopens now."""
+        if self.tips_stream is not None:
+            try:
+                self.tips_stream.poke()
+            except Exception:
+                logger.exception("Tips stream poke failed")
+
     def token_valid(self) -> bool:
         """False once a DB-stored token passes 06:00 IST (also clears it from the client)."""
         if not self.client.has_token:
@@ -119,6 +129,7 @@ class AppState:
                 if auth.load_fresh_token(conn) is None:
                     self.client.clear_access_token()
                     self.token_source = None
+                    self.poke_stream()
                     return False
         return True
 
@@ -135,6 +146,15 @@ def S() -> AppState:
     if _state is None:
         raise HTTPException(503, "App not initialised")
     return _state
+
+
+def _tips_stream_ensure() -> None:
+    """📡 Start / stop the Tips quote stream after tips.quote_stream or tips.stream_max changed."""
+    try:
+        from backend.tips import stream as tips_stream
+        tips_stream.ensure(S())
+    except Exception:
+        logger.exception("Tips quote stream ensure failed")
 
 
 def _require_token() -> None:
@@ -189,6 +209,7 @@ def kite_callback(request: Request, request_token: str = Query(None), status: st
         if n:
             ll.mark_used(conn, n)
     S().token_source = "db"
+    S().poke_stream()
     from backend.alerts.dispatch import Notifier
     from backend.alerts.login import confirm_login
     try:
@@ -212,6 +233,7 @@ def kite_set_token(req: TokenRequest):
     with get_db() as conn:
         issued = auth.store_token(conn, req.access_token.strip())
     S().token_source = "db"
+    S().poke_stream()
     return {"status": "token_set", "expires_at": auth.expiry_for(issued).isoformat()}
 
 
@@ -294,6 +316,8 @@ def put_config(section: str, values: dict):
         S().client.hist_bucket.set_rate(S().config.ingest.hist_rate_per_sec)
     if section == "crypto" and getattr(S(), "crypto", None) is not None:
         S().crypto.poke()                          # ₿ a new symbol / timeframe: backfilled on the next pass
+    if section == "tips" and (before.get("quote_stream") != after.get("quote_stream") or before.get("stream_max") != after.get("stream_max")):
+        _tips_stream_ensure()                      # 📡 the quote stream on / off / a new cap
     return out
 
 
@@ -2412,6 +2436,8 @@ def tips_settings(values: dict):
             log = json.loads(get_setting(conn, "config.changes") or "[]")
             log.insert(0, {"at": now_ist(), "section": "tips", "what": what})
             set_setting(conn, "config.changes", json.dumps(log[:100]))
+    if before.get("quote_stream") != out.get("quote_stream") or before.get("stream_max") != out.get("stream_max"):
+        _tips_stream_ensure()                      # 📡 the quote stream on / off / a new cap
     if before["enabled"] != out["enabled"] or before["channels"] != out["channels"]:
         try:
             if rd.READER is not None and rd.READER.running and before["channels"] != out["channels"] and out["enabled"]:

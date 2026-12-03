@@ -37,6 +37,8 @@ def session_ok(state) -> bool:
         logger.warning("Kite rejected the session: %s", exc)
         state.client.clear_access_token()
         state.token_source = None
+        if getattr(state, "poke_stream", None) is not None:
+            state.poke_stream()                                    # 📡 the quote stream closes on its next pass now
         with get_db() as conn:
             auth.clear_token(conn)
         return False

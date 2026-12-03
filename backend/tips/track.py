@@ -8,6 +8,8 @@
                tradingsymbol stays empty (untracked: "no instrument").
   quotes       every 5 s while a hint is open or waiting (60 s otherwise): one quote call for the options and their
                underlyings -> tips_quotes; the record run and the paper position step through the plan on each quote.
+               📡 With tips.quote_stream on, backend/tips/stream.py feeds the same step (step_hint) from the Kite
+               WebSocket and the poll skips the hints it covers (it takes them back within one pass when ticks stop).
                Without a market-data login the hints are tracked=false, untracked_why "log in".
   record       every hint, taken or not: entry reached, the first of T1 / stop / time, minutes to it, best and worst
                move, P&L per lot at the plan, R; per channel by instrument and by hour; your takes vs all hints."""
@@ -277,9 +279,99 @@ def _spot_samples(conn, hid: int, day: str) -> list:
     return [(r[0], r[1]) for r in conn.execute("SELECT t, spot FROM tips_quotes WHERE hint_id = ? AND t >= ? ORDER BY t", (hid, day))]
 
 
+_STEP_LOCK = threading.RLock()            # 📡 one stepper of a hint at a time: the poll's loop and the quote stream's drain
+STREAM_FRESH_S = 5                        # 📡 a hint the quote stream evaluated this recently is skipped by the poll
+RESOLVE_KEYS = ("exchange", "tradingsymbol", "lot_size", "expiry", "expiry_src", "untracked_why", "tracked")
+QUOTE_TOKENS: dict = {}                   # 📡 quote key -> instrument_token from the last REST quote (the stream's fallback)
+PENDING_OTHER: list = []                  # 📡 either-or fills seen by the stream: the poll closes the other call (it may lock)
+
+
+def _stream():
+    """📡 The running quote stream (tips.quote_stream on), else None: the poll is then exactly the 5 s poll."""
+    try:
+        from backend.tips import stream as qs
+        s = qs.STREAM
+        return s if s is not None and s.enabled() else None
+    except Exception:
+        return None
+
+
+def step_hint(conn, config, h: dict, ltp: Optional[float], spot: Optional[float], now: datetime, bid: Optional[float] = None,
+              ask: Optional[float] = None, tick: bool = False, has_token: bool = True, write: bool = True,
+              t: Optional[str] = None, s15=None) -> dict:
+    """One quote through one hint with a plan (the poll's body, shared with the quote stream): the tips_quotes row (and
+    the tick when `tick`), the record run, the paper position, the events, refresh / thin / save on `conn`.
+    {events, quoted, lines [(key, html)], paper_filled}. `s15`: a callable (conn, h, plan, now) for the 15-minute spot
+    close; None reads it from tips_quotes as the poll always did."""
+    from backend.tips import facts as fx
+    t = t or now.isoformat(timespec="seconds")
+    out = {"events": 0, "quoted": 0, "lines": [], "paper_filled": False}
+    lines = out["lines"]
+    plan = h.get("plan")
+    if not h.get("tradingsymbol"):
+        h["tracked"] = False
+    elif not has_token:
+        h["tracked"], h["untracked_why"] = False, "log in"
+    else:
+        h["tracked"], h["untracked_why"] = True, None
+    if ltp is not None:
+        if write:
+            conn.execute("INSERT OR REPLACE INTO tips_quotes (hint_id, t, ltp, spot) VALUES (?,?,?,?)", (h["id"], t, ltp, spot))
+            if tick:
+                fx.write_tick(conn, h["id"], t, ltp, spot, bid, ask, bool((h.get("kite") or {}).get("dry")))
+        out["quoted"] = 1
+    if ltp is not None and _suspect_now(config, h, ltp, now):
+        plan = h["plan"]                # 🔎 the first premium seen says the level cannot be right: it waits
+    run = h.get("run") or pl.new_run(plan)
+    run["seen"] = True
+    h["run"] = run
+    if (plan.get("stop") or {}).get("kind") == "spot":
+        s15v = s15(conn, h, plan, now) if s15 is not None else pl.spot_close15(_spot_samples(conn, h["id"], now.date().isoformat()), now)
+    else:
+        s15v = None
+    was = run["state"]
+    evs = pl.step(run, plan, ltp, now, s15v, spot)
+    for e in evs:
+        out["events"] += 1
+        if e["kind"] == "fill":
+            bk.event(h, now, f"entry reached · {pl.fmt(e['px'])} on the quote", "code")
+            if not h.get("taken") and h.get("status") not in ("skipped",):
+                lines.append((f"tips|reach|{h['id']}|{pl.fmt((plan.get('entry') or {}).get('lo'))}", _line(h, f"entry reached · now {pl.fmt(e['px'])} · <b>take {h['id']}</b>", now)))
+        elif e["kind"] == "no_fill":
+            bk.event(h, now, "no fill · the entry never came", "code")
+        elif e["kind"] in ("stop", "trail", "time", "expired") or e["kind"].startswith("t"):
+            bk.event(h, now, f"record: {e['kind'].upper() if e['kind'].startswith('t') and e['kind'][1:].isdigit() else e['kind']}"
+                             + (f" at {pl.fmt(e['px'])}" if e.get("px") is not None else ""), "code")
+    pos = h.get("pos") if h.get("taken") else None
+    if pos and pos.get("state") in ("armed", "open"):
+        pos["run"]["last_ltp"] = ltp if ltp is not None else pos["run"].get("last_ltp")
+        pevs = pl.step(pos["run"], plan, ltp, now, s15v, spot)
+        if h.get("either") and any(e["kind"] == "fill" for e in pevs):
+            out["paper_filled"] = True          # ↔ the first of an either-or pair filled: the other closed after
+        for ln in bk._apply(h, pevs, now, "code", conn):
+            lines.append((f"tips|pos|{h['id']}|{len(h['events'])}", _line(h, ln, now)))
+    bk.refresh(h)
+    if was != "closed" and run["state"] == "closed" and not (pos and pos.get("state") in ("armed", "open")):
+        thin(conn, h["id"])
+    bk.save(h, conn)
+    return out
+
+
+def step_extra(conn, h: dict, ltp: Optional[float], spot: Optional[float], t: str, bid: Optional[float] = None,
+               ask: Optional[float] = None) -> int:
+    """A Kite position whose record is over: the quote row and the tick only. 1 when written."""
+    from backend.tips import facts as fx
+    if ltp is None:
+        return 0
+    conn.execute("INSERT OR REPLACE INTO tips_quotes (hint_id, t, ltp, spot) VALUES (?,?,?,?)", (h["id"], t, ltp, spot))
+    fx.write_tick(conn, h["id"], t, ltp, spot, bid, ask, bool((h.get("kite") or {}).get("dry")))
+    return 1
+
+
 def poll(config, client, now: Optional[datetime] = None) -> dict:
     """One pass: quotes for every tracked hint (one call), the record runs and the paper positions stepped, the lines
-    pushed. {hints, quoted, events, lines}."""
+    pushed. {hints, quoted, events, lines}. 📡 With the quote stream on, a hint it evaluated in the last
+    STREAM_FRESH_S is skipped (no quote, no step) and each other hint is reloaded under _STEP_LOCK before its step."""
     from backend.tips import facts as fx
     from backend.tips import kite_orders as ko
     now = now or datetime.now(IST)
@@ -292,12 +384,21 @@ def poll(config, client, now: Optional[datetime] = None) -> dict:
     tick_ids = {h["id"] for h in kh}
     if not hs and not extra:
         return {"hints": 0, "quoted": 0, "events": 0, "lines": []}
+    qs = _stream()
+
+    def streamed(hid: int) -> bool:
+        return qs is not None and qs.fresh(hid) < STREAM_FRESH_S
+
     has_token = client is not None and bool(getattr(client, "has_token", False))
     keys = set()
+    resolved: dict = {}
     for h in hs + extra:
+        if streamed(h["id"]):
+            continue
         if h.get("plan") and not h.get("tradingsymbol") and h.get("untracked_why") in ("no instrument", "log in", None) and has_token:
             try:
                 resolve(h, client, now.date())
+                resolved[h["id"]] = {k: h.get(k) for k in RESOLVE_KEYS}
             except Exception as exc:
                 logger.warning("Tips resolve #%s failed: %s", h["id"], str(exc)[:120])
         if has_token and quote_key(h) and session_open(h.get("exchange"), now):
@@ -313,64 +414,40 @@ def poll(config, client, now: Optional[datetime] = None) -> dict:
         except Exception as exc:
             logger.warning("Tips quotes failed: %s", str(exc)[:160])
             q = {}
+    if qs is not None:
+        for k, v in q.items():
+            if isinstance(v, dict) and v.get("instrument_token"):
+                QUOTE_TOKENS[k] = int(v["instrument_token"])
     t = now.isoformat(timespec="seconds")
     n_ev, quoted, lines = 0, 0, []
     paper_filled: list = []
-    with get_db() as conn:
+    with _STEP_LOCK, get_db() as conn:
         for h in hs:
-            plan = h.get("plan")
-            if not plan:
+            if not h.get("plan") or streamed(h["id"]):
                 continue
-            if not h.get("tradingsymbol"):
-                h["tracked"] = False
-            elif not has_token:
-                h["tracked"], h["untracked_why"] = False, "log in"
-            else:
-                h["tracked"], h["untracked_why"] = True, None
-            ltp = spot = None
+            if qs is not None:                  # 📡 the stream may have stepped it since the poll read it
+                cur = bk.load(h["id"], conn)
+                if not cur or not cur.get("plan"):
+                    continue
+                cur.update(resolved.get(h["id"]) or {})
+                h = cur
+            ltp = spot = bid = ask = None
             qk = quote_key(h)
             if qk and qk in q:
                 ltp = float(q[qk].get("last_price") or 0) or None
                 sk = spot_key(h)
                 spot = float((q.get(sk) or {}).get("last_price") or 0) or None if sk else None
-                if ltp is not None:
-                    conn.execute("INSERT OR REPLACE INTO tips_quotes (hint_id, t, ltp, spot) VALUES (?,?,?,?)", (h["id"], t, ltp, spot))
-                    quoted += 1
-                    if h["id"] in tick_ids:
-                        bid, ask = fx.depth(q[qk])
-                        fx.write_tick(conn, h["id"], t, ltp, spot, bid, ask, bool((h.get("kite") or {}).get("dry")))
-            if ltp is not None and _suspect_now(config, h, ltp, now):
-                plan = h["plan"]                # 🔎 the first premium seen says the level cannot be right: it waits
-            run = h.get("run") or pl.new_run(plan)
-            run["seen"] = True
-            h["run"] = run
-            s15 = pl.spot_close15(_spot_samples(conn, h["id"], now.date().isoformat()), now) if (plan.get("stop") or {}).get("kind") == "spot" else None
-            was = run["state"]
-            evs = pl.step(run, plan, ltp, now, s15, spot)
-            for e in evs:
-                n_ev += 1
-                if e["kind"] == "fill":
-                    bk.event(h, now, f"entry reached · {pl.fmt(e['px'])} on the quote", "code")
-                    if not h.get("taken") and h.get("status") not in ("skipped",):
-                        lines.append((f"tips|reach|{h['id']}|{pl.fmt((plan.get('entry') or {}).get('lo'))}", _line(h, f"entry reached · now {pl.fmt(e['px'])} · <b>take {h['id']}</b>", now)))
-                elif e["kind"] == "no_fill":
-                    bk.event(h, now, "no fill · the entry never came", "code")
-                elif e["kind"] in ("stop", "trail", "time", "expired") or e["kind"].startswith("t"):
-                    bk.event(h, now, f"record: {e['kind'].upper() if e['kind'].startswith('t') and e['kind'][1:].isdigit() else e['kind']}"
-                                     + (f" at {pl.fmt(e['px'])}" if e.get("px") is not None else ""), "code")
-            pos = h.get("pos") if h.get("taken") else None
-            if pos and pos.get("state") in ("armed", "open"):
-                pos["run"]["last_ltp"] = ltp if ltp is not None else pos["run"].get("last_ltp")
-                pevs = pl.step(pos["run"], plan, ltp, now, s15, spot)
-                if h.get("either") and any(e["kind"] == "fill" for e in pevs):
-                    paper_filled.append(h["id"])        # ↔ the first of an either-or pair filled: the other closed after
-                for ln in bk._apply(h, pevs, now, "code", conn):
-                    lines.append((f"tips|pos|{h['id']}|{len(h['events'])}", _line(h, ln, now)))
-            bk.refresh(h)
-            if was != "closed" and run["state"] == "closed" and not (pos and pos.get("state") in ("armed", "open")):
-                thin(conn, h["id"])
-            bk.save(h, conn)
+                if ltp is not None and h["id"] in tick_ids:
+                    bid, ask = fx.depth(q[qk])
+            r = step_hint(conn, config, h, ltp, spot, now, bid, ask, tick=h["id"] in tick_ids, has_token=has_token, t=t)
+            n_ev += r["events"]
+            quoted += r["quoted"]
+            lines += r["lines"]
+            if r["paper_filled"]:
+                paper_filled.append(h["id"])
         for h in extra:                         # a Kite position whose record is over: the quote and the tick only
+            if streamed(h["id"]):
+                continue
             qk, sk = quote_key(h), spot_key(h)
             if not qk or qk not in q:
                 continue
@@ -378,10 +455,12 @@ def poll(config, client, now: Optional[datetime] = None) -> dict:
             if ltp is None:
                 continue
             spot = (float((q.get(sk) or {}).get("last_price") or 0) or None) if sk else None
-            conn.execute("INSERT OR REPLACE INTO tips_quotes (hint_id, t, ltp, spot) VALUES (?,?,?,?)", (h["id"], t, ltp, spot))
             bid, ask = fx.depth(q[qk])
-            fx.write_tick(conn, h["id"], t, ltp, spot, bid, ask, bool((h.get("kite") or {}).get("dry")))
-            quoted += 1
+            quoted += step_extra(conn, h, ltp, spot, t, bid, ask)
+    while PENDING_OTHER:                        # 📡 either-or fills the stream saw (it never takes the order lock)
+        hid = PENDING_OTHER.pop(0)
+        if hid not in paper_filled:
+            paper_filled.append(hid)
     for hid in paper_filled:
         from backend.tips import kite_auto as ka
         ka.close_other(config, client, hid, now)
@@ -728,6 +807,9 @@ def hint_view(h: dict, now: Optional[datetime] = None, config=None) -> dict:
                           "booked": pos.get("booked") or [], "who": pos.get("who"), "size_src": pos.get("size_src")} if pos else None),
             "actions": acts, "telegram": f"take {h['id']} · take {h['id']} 2 · skip {h['id']}", "source": h.get("source"),
             "kite": kv, "shot": vs.shot_view(h), "now": nowc}
+    qv = _quotes_view(h)
+    if qv is not None:                                # 📡 only while the quote stream exists (off: the keys as before)
+        v["quotes"] = qv
     try:                                              # 💡 card v2: the state badge, the story row, the fold counts, the footer
         from backend.tips import card2
         v.update(card2.card(h, kv, {**cb, "now": nowc}, now, cfg, tile))
@@ -735,6 +817,16 @@ def hint_view(h: dict, now: Optional[datetime] = None, config=None) -> dict:
         logger.exception("Tips card v2 #%s failed", h.get("id"))
         v.update(state=None, story=None, fold_counts=None, foot=None)
     return v
+
+
+def _quotes_view(h: dict) -> Optional[dict]:
+    """📡 Where the card's quotes come from while the quote stream exists: {via stream | poll, age_s, text}; None with
+    tips.quote_stream off (the card as before)."""
+    try:
+        from backend.tips import stream as qs
+        return qs.STREAM.hint_view(h["id"]) if qs.STREAM is not None else None
+    except Exception:
+        return None
 
 
 def feed_rows(kind: Optional[str] = None, limit: int = 50, channel: Optional[str] = None) -> list[dict]:
@@ -839,7 +931,17 @@ def summary(config, now: Optional[datetime] = None) -> dict:
             "groups": card2.groups(views),
             "feed": feed_rows(limit=50), "record": rec, "book": book, "settings": asdict(config.tips),
             "quotes_at": quotes_at, "any_open": bool(open_h), "at": now.isoformat(timespec="seconds"), "kite": ko.lite(config, now),
-            "kite_book": kbook}
+            "kite_book": kbook, **({"quote_stream": qs} if (qs := _stream_status()) is not None else {})}
+
+
+def _stream_status() -> Optional[dict]:
+    """📡 The quote stream's status for the Tips bar ({state stream | poll, last_tick_age, subscribed, reconnects, ...});
+    None with tips.quote_stream off."""
+    try:
+        from backend.tips import stream as qs
+        return qs.STREAM.status() if qs.STREAM is not None else None
+    except Exception:
+        return None
 
 
 def health_rows(config) -> list[dict]:
@@ -869,4 +971,10 @@ def health_rows(config) -> list[dict]:
                  "detail": "every 5 s while a hint is open or waiting · needs the market-data login", "at": qat})
     from backend.tips import kite_orders as ko
     rows.append(ko.health_row(config))                         # ⚡ tips_kite: mode, open orders, last sync, kill switch
+    try:                                                       # 📡 tips_stream: only while the quote stream exists
+        from backend.tips import stream as qs
+        if qs.STREAM is not None:
+            rows.append(qs.STREAM.health_row())
+    except Exception:
+        logger.exception("Tips stream health row failed")
     return rows
