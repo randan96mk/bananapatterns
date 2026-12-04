@@ -254,7 +254,7 @@ function Strip({ d, P, save, busy, phone }) {
     if (v && !window.confirm(`Turn the 1-min scalper ON?\n\nPAPER: every fill is simulated at the level, nothing is sent to Delta. A ${P.scalp_session_min}-minute session starts now and sessions run back to back, 24 h, until you switch it off.`)) return;
     save({ scalper: v });
   };
-  const setQty = (q) => { const v = Math.max(1, Math.min(20, Math.round(q))); if (v !== qty) save({ scalp_qty: v }); };
+  const setQty = (q) => { const v = Math.max(1, Math.min(1000, Math.round(q))); if (v !== qty) save({ scalp_qty: v }); };
   return <div className="scx-strip">
     <span className="it"><Switch on={on} disabled={busy} onChange={askOn} title={on ? 'switch off: no new entries; an open signal still manages to its exit' : 'switch on: a session starts now'} />
       <b className={on ? 'up' : 'muted'}>strategy · {on ? 'ON' : 'OFF'}</b></span><span className="sep" />

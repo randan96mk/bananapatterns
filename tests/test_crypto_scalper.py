@@ -578,7 +578,7 @@ def test_config_defaults_and_validation():
             d.scalp_filter_extension, d.scalp_telegram, d.scalp_alerts, d.sweep_alerts) == \
         (False, True, 2, 60, 10, 4, 60, 4, 1.5, 0.8, 6, 0.5, 1.0, 20, 30.0, 150.0, 0.05, 0.0, False, True, "all", False)
     a = AppConfig()
-    for bad in ({"scalp_qty": 0}, {"scalp_qty": 21}, {"scalp_sl_min": 200}, {"scalp_rr": 0}, {"scalp_no_entry_last_min": 60},
+    for bad in ({"scalp_qty": 0}, {"scalp_qty": 1001}, {"scalp_sl_min": 200}, {"scalp_rr": 0}, {"scalp_no_entry_last_min": 60},
                 {"scalp_alerts": "loud"}, {"scalp_alerts": ""}):
         with pytest.raises(ValueError):
             a.update_section("crypto", bad)
