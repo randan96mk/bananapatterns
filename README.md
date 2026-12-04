@@ -2917,7 +2917,7 @@ there), with the price SEEN on the ticker and the slip stored beside it; market 
 max, session end, owner) fill at the price seen. Points per lot (per contract), the signal total = A + B (at 2 lots),
 fixed-only = 2 × A, runner edge = B − A, LOSS when A + B < 0 (counts toward the 4), R = total ÷ (lots × 1R). Fees in their
 own column: 0.05 % taker per side per contract (1 contract = 0.001 BTC, 1 point = $0.001 per contract), in points at the
-entry price (≈ 60 points per contract round trip at 60,000). Lots: `scalp_qty` 2 (1 … 1000: 1,000 contracts = 1 BTC; Lot A half, +1 when odd).
+entry price (≈ 60 points per contract round trip at 60,000). Lots: `scalp_qty` 2 (1 … 2000: 1,000 contracts = 1 BTC; Lot A half, +1 when odd).
 Tables (never deleted): `crypto_scalp_sessions`, `crypto_scalp_signals` (mode `paper` | `real` per row, both prices,
 the gate at entry, the events), `crypto_scalp_ticks`.
 
