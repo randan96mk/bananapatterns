@@ -2183,8 +2183,8 @@ never averages, never re-enters after a stop, and stops for the day at the loss 
 - **The level is the trigger.** An entry with a level is never sent at market at once: a premium "above X" buy (a
   "below X" sell) rests on Kite as an `SL` with trigger X (and a limit past it); "at X" / a zone rests as a `LIMIT` (the zone's top for a
   buy, its bottom for a sell); an index level cannot rest on Kite, so the app arms it (`armed_watch`) and buys at
-  `MARKET` when the index quote (the tracker's spot) crosses it. A premium level already passed by up to 10 % goes at
-  market; further than that it is not chased. **Activation words never gate an entry that has a level** ("ONLY ABOVE
+  `MARKET` when the index quote (the tracker's spot) crosses it. A premium level already passed by up to
+  `kite_chase_pct` (3 %) goes at market; further than that it is not chased. **Activation words never gate an entry that has a level** ("ONLY ABOVE
   370 … WAIT FOR ACTIVATION" rests an SL at 370; the words are logged). Wait words with no level (an at / zone /
   market entry) arm it (`armed_wait`): nothing is sent until the channel says active / activated / enter now, or you
   press **Send now…**. "activated" before a resting level order fills cancels it and sends `MARKET`; after the fill it
@@ -2208,7 +2208,7 @@ never averages, never re-enters after a stop, and stops for the day at the loss 
   open: `kite_auto_book_part`). One Telegram line each. In click mode these stay informational. Never averages.
   A premium above / below entry is planned on a fresh Kite quote, and an SL trigger Kite refuses because the premium
   already trades past it ("…higher than the last traded price (670.30)") is re-planned once at Kite's price: within
-  `CHASE_MAX` (10 %) it goes at `MARKET` in the same step (the failed row kept), past it the usual "not chased" refusal
+  `kite_chase_pct` (3 %) it goes at `MARKET` in the same step (the failed row kept), past it the usual "not chased" refusal
   (click and auto alike). A refusal is not final in auto: an order Kite never accepted does not count as the hint's one
   entry, so the next pass at least 20 s later (or the channel's "active") arms it again, Telegram saying "refused" once.
 - **A fresh call on a contract traded earlier today** (`kite_reenter`, default `new call`): once the earlier position is
@@ -2539,6 +2539,18 @@ into the poll's own plan step (`track.step_hint`) within about ¼ s.
   order on Kite (modify_stop's guards, the right side of the price, skipped when already there). The channel's SL, when
   it comes later, replaces it ("your 510 → 530 (the channel's)"). Both paths take the one Kite lock; the later change
   wins and the log shows the order; a stale set (the stop changed since the page loaded) is refused with the new value.
+- **✎ Editable card fields** (`backend/tips/edit.py`; `GET /api/tips/hints/{id}/edit` → `{rev, locked, resting,
+  expiries, channel_level}`, `PUT /api/tips/hints/{id}/edit {field, value, rev, confirm?}` → `{ok, hint, rev}` or 409
+  `{why}`): a pencil per value on the card's tiles while the hint is open. Before the fill: the entry (above / below /
+  at / zone / market + level), the stop, the targets (1–6, sorted in the trade's direction), the size (1–20 lots), the
+  expiry (a listed one) and the strike + CE / PE. After the fill the entry, the contract, the expiry and the size are
+  locked ("🔒 filled · cannot change"); the stop (Set stop's path: the SL order on Kite) and the targets stay editable.
+  Every edit is logged src "owner" ("owner: entry 690 → 672"), the value carries an "owner" chip with the post's value
+  struck through, and the plan is rebuilt (the record run restarted while it waits). With an entry armed, an edit of the
+  entry / contract / expiry / size needs the page's confirm: the resting order is cancelled and auto re-arms it by its
+  rules (click mode: place it again). The channel's SL still replaces an owner stop; a later bare-level correction of an
+  owner entry is kept aside ("the channel corrected to 680 · your entry 672 kept · tap to apply" — the card's apply) once
+  the reader calls `edit.correct_level_guarded`. A stale `rev` (the card changed since the pencil opened) is refused.
 - **The channel's adds** ("ADD MORE NEAR 125", "Add 2 lots near 660 if comes after activation", "we will add 2 more
   near 125") are decoded (`h["adds"]` on a call, `{action: add, lots, level}` in a follow-up) and ALWAYS logged on the
   card ("channel adds 2 lots near 660 · the app never adds unless kite_follow_adds is on") with one Telegram line. With
@@ -2571,6 +2583,19 @@ into the poll's own plan step (`track.step_hint`) within about ¼ s.
   activation)". Targets posted out of order ("TGT 695/640/690" on a buy) are sorted in the trade's direction, the posted
   order kept in `h["targets_posted"]` and noted ("targets re-ordered (posted 695/640/690)"). Tests:
   `tests/test_tips_rangeadd.py`.
+- **Six execution rules (1–3 Dec review)**: the chase cap is a setting, `kite_chase_pct` (default 3 %, 0.5 … 20; was a
+  fixed 10 %): a premium level already passed by more is refused ("already 3.7 % past the level 575 (now 596) · not
+  chased"), and the channel's "active" at market obeys the same cap (`CHASE_MAX` stays the fallback without a config).
+  A numeric trailing stop ("tsl at 569", "All keep tsl at 569", "trail sl to 569", "tsl now 569") is a stop through
+  the usual path (the Kite SL modified when filled, the plan's stop when not) and never loosens it ("tsl 569 under the
+  stop 580 · kept"); "tsl at cost" is unchanged. "buy now" / "buy kiya .. if not, buy now" / "enter now" / "take it now"
+  / "go long now" is an explicit activation (a question alone is not). `kite_follow_style` (default `part_trail`) picks
+  the branch of a "DEFENSIVE TRADERS: … AGGRESSIVE TRADERS: …" / "book part … rest trail" post: `defensive` (as read
+  before), `aggressive` (book part, the rest trails at NPNL / cost), `part_trail` (book part by `kite_book_part`, the rest
+  trails at cost); a plain "book full" / "exit" always exits, and the card log says "followed the <style> branch". When
+  auto cuts the channel's lots to the cap, the card log, the hint push and the armed line say "channel 6 lots · taken 2
+  (cap kite_max_lots 2)". After the sort, a target on the wrong side of the entry is dropped alone ("T1 640 under the
+  entry 652 · dropped"); none left = no targets (a manual take is still allowed). Tests: `tests/test_tips_rules.py`.
 
 **Tests**: `tests/test_tips_sizing.py` (the modes, the guard and Take 1 lot, the settings check, half vs one with 2/3/4
 lots, the paper book, the size cell, the Telegram lines, the adds off / on / refused / filled / one only / cancelled /
@@ -2725,7 +2750,10 @@ Kronos-small was too slow for live reads.
 **Strategies › ₿ BTC patterns** watches Bitcoin (BTCUSD, Delta Exchange India's public candles, no key) for 16 candle
 patterns that form on the day's pivot levels, and sends a Telegram line with a chart snapshot. **It never trades:**
 nothing in `backend/crypto/` places, sizes or books an order (no broker, no paper book; `tests/test_crypto_api.py`
-asserts it). Every number in a line and on the chart comes from code; the `[AI]` line comes only from the existing AI
+asserts it; the 1-minute scalper below simulates its fills in its own tables, PAPER only). Since the scalper became the
+page's default sub-tab ("1-min scalper"; this strategy is the "levels & sweeps" sub-tab, unchanged), its Telegram lines
+(the alerts, the digest, the heads-up) go out only with **`crypto.sweep_alerts`** on (default **off**): detections are
+still stored, graded and charted, with why `Telegram off (crypto.sweep_alerts)`. Every number in a line and on the chart comes from code; the `[AI]` line comes only from the existing AI
 queue and never gates or delays an alert.
 
 **What it watches.** The feed (`backend/crypto/feed.py`) backfills `crypto.history_days` (400) of the chosen timeframe
@@ -2849,6 +2877,65 @@ carries each signal's forecast paths with their chart times.
 
 **Forecast now** (chart header toggle, off by default, remembered; 30 | 60 min): the same per-candle read asks the worker for 30 and 60 minutes in one call and keeps it in memory; the chart draws it as a live cone from the last closed candle (no entry / stop / 1R) with the next pivot above / below, shadow, never an alert; a selected detection's cone takes over.
 API: `GET /api/crypto/forecast_now?horizon=30|60` (cache only, the worker is never called from a request; `stale` after 2 candles, `worker: down`, `empty`); also `forecast_now` (30 min) in `GET /api/crypto`.
+
+## ₿ 1-minute scalper · PAPER only
+
+**Strategies › ₿ BTC › 1-min scalper** (the default sub-tab; "levels & sweeps" holds the pivot strategy above) runs the
+owner's trend-pullback scalper on BTCUSD perpetual (Delta Exchange India). **PAPER only:** no key is read and nothing
+reaches Delta's private API; every fill goes through `backend/crypto/scalp_broker.py` — `Paper` (the only working mode)
+or `Delta` (every call raises "real orders not enabled yet"; its docstring maps each call to Delta's REST for later).
+The models never touch this strategy; every number is code (`backend/crypto/scalper.py`, pure functions per section).
+
+**Data.** Its own thread (`ScalperService`, idle while `crypto.scalper` is off and nothing is open; it never blocks the
+sweep loop): the 1-minute candles (the last 200 on start, then the last 3 every ~5 s, upserted into `crypto_candles` tf
+`1m`) and Delta's public ticker (`/v2/tickers/BTCUSD`, the last traded price) every second. Decisions on CLOSED candles
+only (a candle is decided from a fetch made ≥ 2 s after its close), exits on every tick. The ticks are stored in
+`crypto_scalp_ticks` while a signal is open (plus the 60 s before its entry).
+
+**The rules** (the owner's text). *Indicators* on ~180 closed 1m candles: EMA9, EMA21 (SMA seed), RSI7 and ATR14
+(Wilder), VWAP rolling over 120 candles (typical price × volume), HI5 / LO5 (the 5 candles before the latest),
+SWING_HI3 / SWING_LO3 (the last 3). *Gate* (once per closed candle): no open position, ≥ 60 s since the last signal fully
+closed, signals < 10 and losing signals < 4 this session, more than 4 minutes left. *SHORT*: EMA9 < EMA21, C < VWAP,
+25 ≤ RSI7 ≤ 55, and trigger A (EMA9 rejection: H ≥ EMA9 − 0.15·ATR14, C < EMA9, C < O; checked first) or B (C < LO5).
+*LONG* mirrored (45 ≤ RSI7 ≤ 75, EMA9 bounce or C > HI5). Entry = the last traded price. *Stop / target*: 1R =
+min(SWING_HI3 + 5 − entry, ATR14) (long: entry − (SWING_LO3 − 5)), clamped to 30 … 150 points; SL = entry ± 1R,
+TARGET = entry ∓ 1.5 R. *Phase 1* (both lots, one stop): +0.8 R unrealised → SL to entry; SL hit → both close (stop /
+breakeven); TARGET hit → Lot A closes, Lot B closes too with the trail off, else Lot B goes to phase 2; 6 minutes without
+the target → both close (time stop). *Phase 2* (the runner): floor = entry ∓ 0.5 R, trail = best ± 1.0 × ATR14, the
+runner SL = the tighter, only ever tightens; Lot B closes on the runner SL (trail stop), a NEW 1m candle (not the one
+Lot A hit in) closing on the wrong side of EMA9 (EMA9 break), or 20 minutes from entry (runner max). *Optional filters*
+(off): skip when 1.5 R < `scalp_filter_min_target` points; skip a short after a new 30-minute low in the last 3 candles
+(mirror for longs).
+
+**Sessions.** 60 minutes back to back while the switch is on, 24 hours (the first when switched on, each next when the
+previous ends); the counters reset per session; the session end closes any open lot at market. Switching off: no new
+entries, the open signal runs to its exit, then the session ends. **Close now…** closes the open signal at the price
+seen (reason `owner`).
+
+**Fills and accounting.** The official fill of a stop / target / trail stop is its LEVEL (a resting order would fill
+there), with the price SEEN on the ticker and the slip stored beside it; market closes (time stop, EMA9 break, runner
+max, session end, owner) fill at the price seen. Points per lot (per contract), the signal total = A + B (at 2 lots),
+fixed-only = 2 × A, runner edge = B − A, LOSS when A + B < 0 (counts toward the 4), R = total ÷ (lots × 1R). Fees in their
+own column: 0.05 % taker per side per contract (1 contract = 0.001 BTC, 1 point = $0.001 per contract), in points at the
+entry price (≈ 60 points per contract round trip at 60,000). Lots: `scalp_qty` 2 (1 … 20; Lot A half, +1 when odd).
+Tables (never deleted): `crypto_scalp_sessions`, `crypto_scalp_signals` (mode `paper` | `real` per row, both prices,
+the gate at entry, the events), `crypto_scalp_ticks`.
+
+**Telegram** (kind `crypto`, `crypto.scalp_telegram` on): per entry `₿ scalp #17 · SHORT · entry 59,842 · SL 59,912 ·
+target 59,737 · 1R 70 · 2 lots (A 1 · B 1)`, per lot exit (reason and points, the seen price when it differs), the
+breakeven move, and the session end summary.
+
+**Settings** (config section `crypto`, also `PUT /api/crypto/scalp/settings`): `scalper` (off) · `scalp_trail` (on) ·
+`scalp_qty` 2 · `scalp_session_min` 60 · `scalp_max_signals` 10 · `scalp_max_losses` 4 · `scalp_cooldown_s` 60 ·
+`scalp_no_entry_last_min` 4 · `scalp_rr` 1.5 · `scalp_be_r` 0.8 · `scalp_time_stop_min` 6 · `scalp_floor_r` 0.5 ·
+`scalp_trail_atr` 1.0 · `scalp_runner_max_min` 20 · `scalp_sl_min` 30 · `scalp_sl_max` 150 · `scalp_fee_pct` 0.05 ·
+`scalp_filter_min_target` 0 (off) · `scalp_filter_extension` (off) · `scalp_telegram` (on) · `sweep_alerts` (off: the
+levels & sweeps strategy's Telegram).
+
+**API.** `GET /api/crypto/scalp` (on, trail, qty, mode, the session, the live signal, this session's signals, the last 30
+sessions, params, health; also the stream topic `crypto_scalp`), `GET /api/crypto/scalp/sessions?days=7`,
+`GET /api/crypto/scalp/candles?n=180[&id=]` (1m candles, EMA9 / EMA21 / VWAP, the marks: entry, exits, SL / BE / target,
+the stepped trail), `PUT /api/crypto/scalp/settings`, `POST /api/crypto/scalp/flat`. Tests: `tests/test_crypto_scalper.py`.
 
 ## REST API
 

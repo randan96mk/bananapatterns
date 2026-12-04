@@ -83,7 +83,7 @@ def test_3_dec_targets_out_of_order_on_a_buy_are_sorted_with_the_note(pushed):
     r = post(c, w, w, 3, "09:57", "TGT 695/640/690")
     assert r["hint_id"] == hid and NOTE in r["line"]
     h = bk.load(hid)
-    assert h["targets"] == [640, 690, 695] and h["targets_posted"] == [695, 640, 690]
+    assert h["targets"] == [690, 695] and h["targets_posted"] == [695, 640, 690]      # 640 under the entry 652: dropped (rule 6)
     assert any(NOTE in e["text"] for e in h["events"])
 
 
@@ -91,7 +91,7 @@ def test_targets_in_the_call_itself_are_sorted_with_the_note(pushed):
     c, w = cfg(), world7()
     hid = post(c, w, w, 1, "09:56", "BUY SENSEX 84700 CE ABOVE 652\nSL 570\nTGT 695/640/690")["hint_id"]
     h = bk.load(hid)
-    assert h["targets"] == [640, 690, 695] and h["targets_posted"] == [695, 640, 690]
+    assert h["targets"] == [690, 695] and h["targets_posted"] == [695, 640, 690]      # 640 under the entry 652: dropped (rule 6)
     assert any(NOTE in e["text"] for e in h["events"])
 
 

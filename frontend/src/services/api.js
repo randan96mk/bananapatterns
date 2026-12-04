@@ -162,6 +162,11 @@ export const tipsSetStop = (id, value, rev) => req('POST', `/api/tips/hints/${en
 export const tipsSymbol = (id, symbol) => req('POST', `/api/tips/hints/${encodeURIComponent(id)}/symbol`, { symbol });
 // 📷 a screenshot strike mismatch: {strike, opt_type?, symbol?} = use the screenshot's · {keep: true} = keep the text's
 export const tipsStrike = (id, body) => req('POST', `/api/tips/hints/${encodeURIComponent(id)}/strike`, body);
+// ✎ the card's editable fields: GET the edit facts {rev, locked, resting, expiries, channel_level}; PUT one field
+// {field, value, rev, confirm?} → {ok, hint, rev, edit} (409 {why}: stale rev · filled · cannot change · cancel the resting order first)
+export const getTipsEdit = (id) => req('GET', `/api/tips/hints/${encodeURIComponent(id)}/edit`);
+export const putTipsEdit = (id, field, value, rev, confirm = false) =>
+  req('PUT', `/api/tips/hints/${encodeURIComponent(id)}/edit`, { field, value, ...(rev == null ? {} : { rev }), ...(confirm ? { confirm: true } : {}) });
 export const tipsPause = (id) => req('POST', `/api/tips/hints/${encodeURIComponent(id)}/pause`, {});
 export const tipsResume = (id) => req('POST', `/api/tips/hints/${encodeURIComponent(id)}/resume`, {});
 export const putTipsSettings = (values) => req('PUT', '/api/tips/settings', values);
@@ -220,3 +225,9 @@ export const cryptoRefresh = () => req('POST', '/api/crypto/refresh');
 export const cryptoScan = () => req('POST', '/api/crypto/scan');
 export const cryptoForecastNow = (horizon) => req('GET', `/api/crypto/forecast_now?horizon=${encodeURIComponent(horizon)}`);   // the cached per-candle read (never calls the model)
 export const cryptoScores = (days, counted = true) => req('GET', `/api/crypto/scores?days=${encodeURIComponent(days)}&counted=${counted ? 1 : 0}`);   // the tiles' 1 d · 7 d · 30 d toggle
+// ₿ BTC 1-min trend-pullback scalper (PAPER: nothing reaches the broker) · stream topic "crypto_scalp" carries the GET payload
+export const getScalp = () => req('GET', '/api/crypto/scalp');
+export const scalpSessions = (days = 7) => req('GET', `/api/crypto/scalp/sessions?days=${encodeURIComponent(days)}`);
+export const scalpCandles = (n = 180, id) => req('GET', `/api/crypto/scalp/candles?n=${encodeURIComponent(n)}${id != null ? `&id=${encodeURIComponent(id)}` : ''}`);
+export const scalpSettings = (values) => req('PUT', '/api/crypto/scalp/settings', values);
+export const scalpFlat = () => req('POST', '/api/crypto/scalp/flat');

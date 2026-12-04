@@ -70,6 +70,12 @@ def notifier(config):
     return Notifier(config.alerts, ai=config.ai)
 
 
+def tg_on(c) -> bool:
+    """The levels & sweeps strategy's Telegram: crypto.telegram AND crypto.sweep_alerts (off by default since the 1-minute
+    scalper became the page's default; detections are still stored, graded and charted)."""
+    return bool(c.telegram and getattr(c, "sweep_alerts", False))
+
+
 def px(v) -> str:
     """60010 -> '60,010'; 60010.5 -> '60,010.5'."""
     if v is None:
@@ -552,6 +558,9 @@ def fire(config, sid: int, now_ts: float, cs: list[dict], confirmed_t: Optional[
     if not c.telegram:
         update(sid, why="Telegram off (crypto.telegram)")
         return out
+    if not tg_on(c):
+        update(sid, why="Telegram off (crypto.sweep_alerts)")
+        return out
     n = notifier(config)
     if not getattr(n, "ready", False):
         update(sid, why="not delivered · Telegram not set up")
@@ -595,7 +604,7 @@ def send_ai_late(config, sid: int, text: str) -> bool:
     while r and not r.get("sent_at") and not r.get("why") and _time.monotonic() < end:
         _time.sleep(0.1)
         r = load(sid)
-    if not r or r["state"] != "sent" or not r.get("sent_at") or not config.crypto.telegram:
+    if not r or r["state"] != "sent" or not r.get("sent_at") or not tg_on(config.crypto):
         return False
     n = notifier(config)
     if not getattr(n, "ready", False):
@@ -634,10 +643,10 @@ def digest_if_due(config, now_ts: Optional[float] = None) -> int:
     head = f"₿ quiet hours · {len(rs)} detection{'s' if len(rs) != 1 else ''}"
     body = "\n".join("• " + escape(line(r).split("\n")[0]) for r in rs[:30])
     ok = True
-    if c.telegram:
+    if tg_on(c):
         n = notifier(config)
         ok = bool(getattr(n, "ready", False)) and n.send(f"crypto|digest|{now.isoformat(timespec='minutes')}", KIND, head + "\n" + body)
-    if ok or not c.telegram:
+    if ok or not tg_on(c):
         for r in rs:
             update(r["id"], digest_at=now.isoformat(timespec="seconds"))
         with get_db() as conn:
@@ -674,7 +683,7 @@ def forming(config, t: int, now_ts: Optional[float] = None, candles: Optional[li
             continue
         txt = f"₿ forming · {pt.LABEL[det['pattern']]} on {det['level_name']} {px(det['level_px'])} · {TF_LABEL.get(c.tf, c.tf)} · {ampm(ist(t))} · not confirmed"
         held[key] = {"level": det["level_name"], "at": int(now_ts)}
-        if c.telegram:
+        if tg_on(c):
             n = notifier(config)
             if getattr(n, "ready", False):
                 n.send(f"crypto|forming|{key}", KIND, escape(txt))
@@ -710,7 +719,7 @@ def forming_close(config, t: int) -> list[str]:
         got = rows("symbol = ? AND tf = ? AND t = ? AND pattern = ? AND state != 'dropped'", (sym, tf, int(tt), pat), limit=1)
         word = "confirmed at the close" if got else "cancelled · the close did not hold the shape"
         txt = f"₿ {pt.LABEL[pat]} on {v['level']} · {ampm(ist(int(tt)))} · {word}"
-        if c.telegram:
+        if tg_on(c):
             n = notifier(config)
             if getattr(n, "ready", False):
                 n.send(f"crypto|formed|{key}", KIND, escape(txt))

@@ -133,6 +133,26 @@ def mult_text(s: dict) -> str:
     return _plural(int(s.get("lots") or 0))
 
 
+def cap_note(config, h: dict, taken: Optional[int] = None) -> Optional[str]:
+    """📏 The channel's lots cut to the cap (kite_max_lots × kite_lot_multiplier): "channel 6 lots · taken 2 (cap
+    kite_max_lots 2)", else None (no size in the post, the risk mode's own figure, or nothing cut). `taken`: the lots
+    actually armed (default: the size capped)."""
+    try:
+        s = size(config, h)
+    except Exception:
+        return None
+    if not s.get("post") or s["src"] == "risk":
+        return None
+    cap = max_lots(config)
+    n = int(taken) if taken is not None else min(int(s["raw"]), cap)
+    if int(s["raw"]) <= n or n != cap:
+        return None
+    m = mult_of(config)
+    base = int(getattr(getattr(config, "tips", None), "kite_max_lots", 2) or 2)
+    ch = f"channel {_plural(int(s['post']))}" + (f" ×{m}" if m > 1 else "")
+    return f"{ch} · taken {n} (cap kite_max_lots {base}" + (f" ×{m} = {cap})" if m > 1 else ")")
+
+
 def _guard(c: dict, lot: int, lots: int, e: Optional[float], d: Optional[float]) -> dict:
     qty = int(lots) * lot
     risk_rs = round(d * qty, 2) if d is not None and d > 0 else None

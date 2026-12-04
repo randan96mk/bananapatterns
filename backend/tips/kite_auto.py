@@ -247,12 +247,16 @@ def auto_arm(config, client, h: dict, now: Optional[datetime] = None, notify: bo
         return None
     k = ko.kstate(h)
     k["auto"] = {"armed_at": now.isoformat(timespec="seconds"), "causes": (k.get("auto") or {}).get("causes") or []}   # refused_at dropped
+    capn = sizing.cap_note(config, h, int(k.get("lots") or lots))
+    if capn:                                             # 📏 the channel's lots cut to the cap: said on the card
+        ko._log(k, now, f"auto: {capn}")
     ko.save_kite(h)
     arm = k.get("arm") or {}
     tail = _tail(h)
     if push_armed:
         bk.push(config, f"tips|kite|auto|{h['id']}|armed",
-                f"{apfx(h)}#{h['id']} armed · {ko.entry_side(h)} {lots_text(config, h, k['lots'])} · {k['qty']} qty {bk.title(h).split(' ', 1)[1]} · {arm.get('text') or 'MARKET'} · {tail}")
+                f"{apfx(h)}#{h['id']} armed · {ko.entry_side(h)} {lots_text(config, h, k['lots'])} · {k['qty']} qty {bk.title(h).split(' ', 1)[1]} · {arm.get('text') or 'MARKET'} · {tail}"
+                + (f" · {capn}" if capn else ""))
     return h
 
 
@@ -269,7 +273,8 @@ def armed_bits(config, h: dict) -> str:
     """"armed 1 lot · SL trigger 750 · resting on Kite" (the hint's Kite entry as armed)."""
     k = ko.kstate(h)
     arm = k.get("arm") or {}
-    return f"armed {lots_text(config, h, int(k.get('lots') or 1))} · {arm.get('text') or 'MARKET'} · {_tail(h)}"
+    capn = sizing.cap_note(config, h, int(k.get("lots") or 1))      # 📏 "channel 6 lots · taken 2 (cap kite_max_lots 2)"
+    return f"armed {lots_text(config, h, int(k.get('lots') or 1))} · {arm.get('text') or 'MARKET'} · {_tail(h)}" + (f" · {capn}" if capn else "")
 
 
 def state_line(config, h: dict) -> str:

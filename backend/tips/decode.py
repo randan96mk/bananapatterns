@@ -444,6 +444,12 @@ def decode(text: str, posted_at, fill: Optional[Callable[[str, list], dict]] = N
         out["targets"], posted_tg = order_targets(tg, side)
         if posted_tg:
             out["targets_posted"] = posted_tg
+        if entry.get("level_kind") == "premium" and plausible_targets(out["targets"], ref)[0] and not plausible_targets(out["targets"], ref)[1]:
+            # 🎯 a target on the wrong side of the entry: dropped, the rest stay (targets no price could be, "Tgt 5/8": as before)
+            from backend.tips.plan import entry_level, wrong_side_targets
+            out["targets"], side_note = wrong_side_targets(out["targets"], side, entry_level({"side": side, "entry": entry}))
+            if side_note:
+                out["targets_side_note"] = side_note
     st = _stop(_segment(text, SL_RE), side, opt)
     if st["kind"] == "premium":                         # 🛑 an SL on the wrong side of the entry is a typo: not applied
         from backend.tips.plan import stop_typo

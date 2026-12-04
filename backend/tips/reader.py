@@ -326,14 +326,18 @@ def ingest(config, channel: str, post_id: int, posted_at, text: str, has_media: 
     if kind == "hint":
         if push and source in ("live", "preview") and config.tips.push_hints and fresh:
             from backend.alerts import messages as msg
-            out["push"] = (f"tips|hint|{h['id']}", msg.tips_hint(h) + size_line(config, h)
+            out["push"] = (f"tips|hint|{h['id']}", msg.tips_hint(h) + size_line(config, h) + cap_line(config, h)
                            + "".join(f"\n📏 {add_line(config, a)}" for a in (h.get("adds") or []))
                            + (f"\n⚠ {h['stop_note']}" if h.get("stop_note") else "")
                            + (f"\n🎯 {dc.reorder_note(h['targets_posted'])}" if h.get("targets_posted") else ""))
     elif kind == "follow_up" and hint_id:
         h = bk.load(hint_id, conn)
         if h:
-            act = pl.followup_action(text) if not repeat else {"action": "repeat", "lots": ((d or {}).get("size_hint") or {}).get("lots")}
+            styled = None
+            if repeat:
+                act = {"action": "repeat", "lots": ((d or {}).get("size_hint") or {}).get("lots")}
+            else:                                            # 📚 a split post / "book part … rest trail": the style's branch
+                act, styled = pl.styled_action(text, follow_style(config))
             fix = not repeat and source != "import" and flt.level_post(text, [h], posted) == h["id"]   # 🔁 a bare level line
             if fix:
                 lv = dc.level_of(text) or {}
@@ -346,8 +350,11 @@ def ingest(config, channel: str, post_id: int, posted_at, text: str, has_media: 
             kept = keep_add(config, h, act, posted) if live_fu else None           # 📏 an add before the fill: on the call
             if kept:
                 act = {**act, "kept": True}
+            tk = tsl_kept(h, act) if live_fu else None       # 🪜 "tsl 569" under the stop 580: never loosened, kept
+            if tk:
+                act = {"action": "note", "tsl_kept": act.get("value")}
             cst = channel_stop_of(h, text, posted, act)      # 🛑 the channel's SL over a provisional / your stop
-            typo = None                                      # 🛑 an SL on the wrong side of the entry / the fill: not applied
+            typo = tk                                        # 🛑 an SL on the wrong side of the entry / the fill: not applied
             tv = cst if cst is not None else (act.get("value") if act.get("action") == "stop" and not act.get("spot") else None)
             if live_fu and tv is not None:
                 note = pl.stop_typo(h, tv, fill_px(h), last_px(h))
@@ -358,7 +365,7 @@ def ingest(config, channel: str, post_id: int, posted_at, text: str, has_media: 
             filled = complete_plan(config, h, text, posted, act)   # "SL 410 / TGT 520/550/600+" posted after the call
             done = repeat_line(h, filled) if repeat else filled
             if fix:
-                done = correct_level(config, h, text, posted) or done
+                done = _correct_level_owner_aware(config, h, text, posted) or done
                 if (h.get("entry") or {}) != (before.get("entry") or {}) and (h.get("entry") or {}).get("corrected_from") is not None:
                     out["corrected"] = before                # ⚡ an armed Kite entry is re-checked (kite_after → kite_auto)
             if source == "import":
@@ -394,6 +401,9 @@ def ingest(config, channel: str, post_id: int, posted_at, text: str, has_media: 
             if kept and line != kept:
                 bk.event(h, posted, kept, "channel")
                 line = f"{line} · {kept}"
+            if styled and live_fu:                           # 📚 the card log says which branch was followed
+                bk.event(h, posted, f"followed the {styled} branch", "code")
+                out["style"] = styled
             sz = resize_hint(config, h, act, posted)
             if sz:
                 line = f"{line} · {sz}"
@@ -604,6 +614,13 @@ def _match_after(config, client, out: dict, text: str, push: bool) -> None:
         out["push"] = (out["push"][0], msg.tips_followup(h, text, out["line"], datetime.fromisoformat(out["at"]), out.get("act")))
 
 
+def _correct_level_owner_aware(config, h: dict, text: str, posted: datetime) -> Optional[str]:
+    """correct_level, except that an entry the owner set on the card is kept and the channel's level offered as the
+    card's Apply (backend/tips/edit.correct_level_guarded)."""
+    from backend.tips import edit as ed
+    return ed.correct_level_guarded(config, h, text, posted)
+
+
 def correct_level(config, h: dict, text: str, posted: datetime) -> Optional[str]:
     """🔁 The channel's bare level line ("ABOVE 272" 20 s after "… ABOVE 27", 27 Nov): the call's entry becomes the new
     level (the mode follows the word; the level kind stays premium unless the new level is index-sized), the old one kept
@@ -688,6 +705,44 @@ def ingest_ltp(config, h: dict, client, posted: datetime, source: str) -> Option
     except Exception as exc:
         logger.info("Tips: the quote for the level check failed: %s", str(exc)[:120])
         return None
+
+
+def follow_style(config) -> str:
+    """📚 tips.kite_follow_style: defensive | aggressive | part_trail (default)."""
+    v = str(getattr(getattr(config, "tips", None), "kite_follow_style", "part_trail") or "part_trail")
+    return v if v in pl.STYLES else "part_trail"
+
+
+def current_stop(h: dict) -> Optional[float]:
+    """The stop in force now: the Kite SL order's trigger (working), else the Kite stop_px of an armed / entered hint,
+    else an open paper position's stop, else the plan's premium stop. None without one."""
+    k = h.get("kite") if isinstance(h.get("kite"), dict) else {}
+    st = (k.get("legs") or {}).get("stop") or {}
+    if k.get("state") in ("entered", "armed", "armed_watch", "armed_wait"):
+        if st.get("status") in ("placed", "open") and st.get("trigger") is not None:
+            return float(st["trigger"])
+        if k.get("stop_px") is not None:
+            return float(k["stop_px"])
+    pos = h.get("pos") or {}
+    if h.get("taken") and pos.get("state") == "open" and (pos.get("run") or {}).get("stop") is not None:
+        return float(pos["run"]["stop"])
+    s = h.get("stop") or {}
+    return float(s["value"]) if s.get("kind") == "premium" and s.get("value") is not None else None
+
+
+def tsl_kept(h: dict, act: Optional[dict]) -> Optional[str]:
+    """🪜 A numeric trailing stop ("tsl 569") never loosens the stop: under the stop in force for a long (over it for a
+    short) → "tsl 569 under the stop 580 · kept", else None (it goes through the usual stop path)."""
+    a = act or {}
+    if a.get("action") != "stop" or not a.get("trail") or a.get("spot") or a.get("value") is None:
+        return None
+    cur = current_stop(h)
+    if cur is None:
+        return None
+    v, sell = float(a["value"]), h.get("side") == "SELL"
+    if (v > cur) if sell else (v < cur):
+        return f"tsl {pl.fmt(v)} {'over' if sell else 'under'} the stop {pl.fmt(cur)} · kept"
+    return None
 
 
 def channel_stop_of(h: dict, text: str, posted: datetime, act: Optional[dict]) -> Optional[float]:
@@ -820,6 +875,9 @@ def complete_plan(config, h: dict, text: str, posted: datetime, act: Optional[di
         keep, drop = dc.plausible_targets(tg, ref)      # dropped ALONE ("635/690/73" -> 635/690); none plausible -> nothing set
         tg, tg_typo = keep, (dc.typo_note(drop) if drop and keep else None)
     tg, posted_tg = dc.order_targets(tg, h.get("side") or d.get("side"))   # 🎯 "TGT 695/640/690" on a buy: 640/690/695
+    side_note = None
+    if tg and not (h.get("entry") or {}).get("suspect"):  # 🎯 then a target on the wrong side of the entry: dropped alone
+        tg, side_note = pl.wrong_side_targets(tg, h.get("side") or d.get("side"), pl.entry_level({**h, "side": h.get("side") or d.get("side")}))
     had_stop = ((h.get("stop") or {}).get("kind") or "none") != "none"
     had_tg = bool(h.get("targets"))
     bits = []
@@ -837,6 +895,8 @@ def complete_plan(config, h: dict, text: str, posted: datetime, act: Optional[di
         if posted_tg:
             h["targets_posted"] = posted_tg
             bits.append(dc.reorder_note(posted_tg))
+        if side_note:
+            bits.append(side_note)
     elif tg and had_tg and tg != list(h.get("targets") or []) and flt.recent_targets(h, posted):
         old_tg = "/".join(pl.fmt(t) for t in h["targets"])      # the channel's correction a moment after its own targets post
         h["targets"], h["open_ended"] = tg, bool(d.get("open_ended"))
@@ -845,7 +905,11 @@ def complete_plan(config, h: dict, text: str, posted: datetime, act: Optional[di
         if posted_tg:
             h["targets_posted"] = posted_tg
             bits.append(dc.reorder_note(posted_tg))
+        if side_note:
+            bits.append(side_note)
     if not bits:
+        if side_note and not tg and not had_tg:          # 🎯 every target on the wrong side: no targets (a manual take still allowed)
+            return side_note + (f" · {typo}" if typo else "")
         return typo
     if not h.get("taken") and (h.get("run") or {}).get("state") in (None, "waiting"):
         check_level(config, h)                          # 🔎 the channel's SL / targets: a reference for the level
@@ -898,6 +962,8 @@ def new_hint(config, conn, channel: str, post_id: int, posted: datetime, text: s
         bk.event(h, posted, f"⚠ {h['stop_note']}", "code")
     if h.get("targets_posted"):                         # 🎯 "TGT 695/640/690" on a buy: sorted, the posted order on the card
         bk.event(h, posted, f"🎯 {dc.reorder_note(h['targets_posted'])}", "code")
+    if d.get("targets_side_note"):                      # 🎯 "TGT 695/640/690" on a buy at 652: 640 dropped, the rest stay
+        bk.event(h, posted, "🎯 targets " + ("/".join(pl.fmt(t) for t in h.get("targets") or []) or "none") + f" · {d['targets_side_note']}", "code")
     if d.get("targets_typo"):                           # 🎯 "TGT 635/690/73": the typo dropped alone
         bk.event(h, posted, "🎯 targets " + "/".join(pl.fmt(t) for t in h.get("targets") or []) + f" · {dc.typo_note(d['targets_typo'])}", "code")
     for a in h.get("adds") or []:                       # 📏 the call's own add: always on the card, never an order by default
@@ -920,6 +986,21 @@ def size_line(config, h: dict) -> str:
     if sz["src"] == "risk":
         return ""
     return f"\n📏 {h.get('side') or 'BUY'} {sizing.mult_text(sz)} · lots ×{sz['mult']}"
+
+
+def cap_line(config, h: dict) -> str:
+    """"\n📏 channel 6 lots · taken 2 (cap kite_max_lots 2)" when auto would cut the channel's lots to the cap, else ""."""
+    from backend.tips import kite_orders as ko
+    from backend.tips import sizing
+    if not h.get("lot_size"):
+        return ""
+    try:
+        if ko.mode(config) != "auto":
+            return ""
+        n = sizing.cap_note(config, h)
+    except Exception:
+        return ""
+    return f"\n📏 {n}" if n else ""
 
 
 def add_line(config, a: dict) -> str:
@@ -1040,7 +1121,7 @@ def refollow(config, conn, row, text: str, at: datetime) -> Optional[dict]:
     filled = complete_plan(config, h, text, at, act)
     corrected = None
     if act.get("action") == "level":
-        fix = correct_level(config, h, text, at)
+        fix = _correct_level_owner_aware(config, h, text, at)
         if fix:
             bits.append(fix)
             if (h.get("entry") or {}) != (before.get("entry") or {}):

@@ -572,6 +572,10 @@ class TipsConfig:
     kite_exit_on_not_active: bool = False  # ⏏ opt-in: "not active" / "avoid" right after a fill the channel's "active" sent at
                                            # MARKET → exit at market (never a level fill)
     kite_exit_on_not_active_min: int = 10  # ... only within this many minutes of that fill (1 … 30)
+    kite_chase_pct: float = 3.0            # 🏃 a level already passed by more than this % is not chased at market (0.5 … 20);
+                                           # the channel's "active" at market obeys it too (1 Dec: entries 3–4 % past the level)
+    kite_follow_style: str = "part_trail"  # 📚 a post that splits advice ("DEFENSIVE TRADERS: … AGGRESSIVE TRADERS: …" / "book
+                                           # part … rest trail"): defensive | aggressive | part_trail (book part, the rest trails at cost)
     # 📷 the channel's screenshots read on this server (RapidOCR): off = no download, no read. Images kept 2 days at most.
     vision: bool = False
     vision_mode: str = "report"            # report = a strike mismatch is shown and pushed | check = auto also holds / cancels
@@ -594,6 +598,7 @@ class TipsConfig:
 TIPS_KITE_MODES = ("off", "dry", "click", "auto")
 TIPS_KITE_PRODUCTS = ("NRML", "MIS")
 TIPS_KITE_SIZE_MODES = ("post", "fixed", "risk")
+TIPS_FOLLOW_STYLES = ("defensive", "aggressive", "part_trail")
 
 
 def _hhmm_ok(v) -> bool:
@@ -692,6 +697,11 @@ def check_tips(sec: "TipsConfig") -> None:
     if not (1 <= int(getattr(sec, "kite_exit_on_not_active_min", 10)) <= 30):
         raise ValueError("kite_exit_on_not_active_min must be 1 … 30 (minutes)")
     sec.kite_exit_on_not_active_min = int(getattr(sec, "kite_exit_on_not_active_min", 10))
+    if not (0.5 <= float(getattr(sec, "kite_chase_pct", 3.0)) <= 20):
+        raise ValueError("kite_chase_pct must be 0.5 … 20 (%)")
+    sec.kite_chase_pct = float(getattr(sec, "kite_chase_pct", 3.0))
+    if getattr(sec, "kite_follow_style", "part_trail") not in TIPS_FOLLOW_STYLES:
+        raise ValueError("kite_follow_style must be defensive, aggressive or part_trail")
     if not (1 <= int(getattr(sec, "stream_max", 200)) <= 3000):
         raise ValueError("stream_max must be 1 … 3000 (instruments on the quote stream)")
     sec.stream_max = int(getattr(sec, "stream_max", 200))
@@ -890,6 +900,28 @@ class CryptoConfig:
     stop_mode: str = "wick"                # wick (sweep low − stop_wick_pad, capped at stop_cap_atr × ATR) | fixed (stop_pad / max_stop)
     stop_wick_pad: float = 10.0            # points beyond the sweep wick
     stop_cap_atr: float = 1.0              # the wick stop at most this × ATR from the entry (the signal candle's close)
+    sweep_alerts: bool = False             # the levels & sweeps strategy's Telegram (alerts, digest, heads-up); off: stored and charted only
+    # ₿ the 1-minute trend-pullback scalper (backend/crypto/scalper.py) · PAPER only: no key is read, no order reaches Delta
+    scalper: bool = False                  # on: 60-minute sessions back to back, 24 h; off: no new entries, the open signal runs to its exit
+    scalp_trail: bool = True               # RUNNER_TRAIL_ENABLED: Lot A fixed target, Lot B trails (off: both lots exit at the target)
+    scalp_qty: int = 2                     # QTY_TOTAL contracts (1 contract = 0.001 BTC); Lot A = half (+1 when odd), Lot B the rest
+    scalp_session_min: int = 60            # SESSION_MINUTES
+    scalp_max_signals: int = 10            # MAX_SIGNALS per session
+    scalp_max_losses: int = 4              # MAX_LOSING_SIGNALS per session
+    scalp_cooldown_s: int = 60             # COOLDOWN_SEC after a signal is fully closed
+    scalp_no_entry_last_min: int = 4       # NO_ENTRY_LAST_MIN of the session
+    scalp_rr: float = 1.5                  # RR_TARGET: target = 1.5 × the 1R distance
+    scalp_be_r: float = 0.8                # BE_TRIGGER_R: SL to entry at +0.8 R
+    scalp_time_stop_min: int = 6           # TIME_STOP_MIN: both lots close when the target is not hit by then
+    scalp_floor_r: float = 0.5             # RUNNER_FLOOR_R: the runner's floor = entry ∓ 0.5 R
+    scalp_trail_atr: float = 1.0           # TRAIL_ATR_MULT × ATR14 behind the best price
+    scalp_runner_max_min: int = 20         # RUNNER_MAX_MIN from entry
+    scalp_sl_min: float = 30.0             # SL_MIN_PTS (1R clamp)
+    scalp_sl_max: float = 150.0            # SL_MAX_PTS
+    scalp_fee_pct: float = 0.05            # taker fee % of the notional per side per contract
+    scalp_filter_min_target: float = 0.0   # FILTER_MIN_TARGET_PTS: skip when 1.5 R < this (0 = off; e.g. 90)
+    scalp_filter_extension: bool = False   # FILTER_EXTENSION: skip a short after a new 30-min low in the last 3 candles (mirror for longs)
+    scalp_telegram: bool = True            # a Telegram line per entry, per lot exit, breakeven move and session end (kind "crypto")
 
 
 def check_crypto(sec: "CryptoConfig") -> None:
@@ -951,6 +983,18 @@ def check_crypto(sec: "CryptoConfig") -> None:
     for k, (lo, hi) in franges.items():
         if not lo <= float(getattr(sec, k)) <= hi:
             raise ValueError(f"{k} must be {lo:g} … {hi:g}")
+    sranges = {"scalp_qty": (1, 20), "scalp_session_min": (5, 1440), "scalp_max_signals": (1, 100), "scalp_max_losses": (1, 100),
+               "scalp_cooldown_s": (0, 3600), "scalp_no_entry_last_min": (0, 60), "scalp_time_stop_min": (1, 240),
+               "scalp_runner_max_min": (1, 600), "scalp_rr": (0.1, 10), "scalp_be_r": (0.1, 10), "scalp_floor_r": (0, 10),
+               "scalp_trail_atr": (0.1, 10), "scalp_sl_min": (1, 5000), "scalp_sl_max": (1, 5000), "scalp_fee_pct": (0, 1),
+               "scalp_filter_min_target": (0, 10000)}
+    for k, (lo, hi) in sranges.items():
+        if not lo <= float(getattr(sec, k)) <= hi:
+            raise ValueError(f"{k} must be {lo:g} … {hi:g}")
+    if float(sec.scalp_sl_min) > float(sec.scalp_sl_max):
+        raise ValueError("scalp_sl_min must be ≤ scalp_sl_max")
+    if int(sec.scalp_no_entry_last_min) >= int(sec.scalp_session_min):
+        raise ValueError("scalp_no_entry_last_min must be less than scalp_session_min")
 
 
 OLLAMA_URL = os.getenv("OLLAMA_URL", "http://ollama:11434")   # 🤖 the local AI service (compose network; not a secret)

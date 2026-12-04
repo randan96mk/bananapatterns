@@ -582,9 +582,41 @@ def index_name(h: dict) -> str:
     return str(e.get("index") or h.get("symbol") or "the index")
 
 
-def entry_plan(h: dict, ltp: Optional[float] = None, force_market: bool = False) -> dict:
+def chase_max(config=None) -> float:
+    """🏃 The chase cap as a fraction: tips.kite_chase_pct ÷ 100 (default 3 %), CHASE_MAX when the config is absent."""
+    try:
+        v = float(getattr(getattr(config, "tips", None), "kite_chase_pct", None))
+    except (TypeError, ValueError):
+        return CHASE_MAX
+    return v / 100 if v > 0 else CHASE_MAX
+
+
+def chase_refusal(lo: float, ltp: float, past: float) -> str:
+    """"already 3.7 % past the level 575 (now 596) · not chased" (one decimal under 10 %, whole above: "13 %")."""
+    pct = past * 100
+    return f"already {pl.fmt(round(pct, 1) if pct < 10 else round(pct))} % past the level {pl.fmt(lo)} (now {pl.fmt(ltp)}) · not chased"
+
+
+def _market_past(h: dict, e: dict, buy: bool, ltp: Optional[float], chase: float) -> Optional[str]:
+    """🏃 An at / zone / above / below premium level sent at market (the channel's "active", an activation that cancels
+    a resting order): the refusal when the LTP is already past the level by more than `chase`, else None. A buy's
+    level is the zone's top (an above / at: the level), a sell's the zone's bottom; an index level is never checked."""
+    if ltp is None or pl.is_spot(e) or e.get("lo") is None or (e.get("mode") or "market") == "market":
+        return None
+    lo, hi = float(e["lo"]), float(e.get("hi") or e["lo"])
+    lvl = hi if buy else lo
+    if not lvl or (buy and ltp <= lvl) or (not buy and ltp >= lvl):
+        return None
+    past = abs(ltp - lvl) / lvl
+    return chase_refusal(lvl, ltp, past) if past > chase else None
+
+
+def entry_plan(h: dict, ltp: Optional[float] = None, force_market: bool = False, chase: Optional[float] = None) -> dict:
     """How the entry goes to Kite: {kind market|slm|limit|watch, order_type, price, trigger, level, level_kind, index,
-    dir, text (the leg's type text), what (the confirm's words), refuse (a level already passed too far)}."""
+    dir, text (the leg's type text), what (the confirm's words), refuse (a level already passed too far)}. `chase`: the
+    cap as a fraction (chase_max(config); CHASE_MAX when None): a premium level already passed by more than it is
+    refused, at its trigger and at market on the channel's activation alike."""
+    chase = CHASE_MAX if chase is None else float(chase)
     e = entry_of(h)
     side = entry_side(h)
     buy = side == "BUY"
@@ -596,6 +628,10 @@ def entry_plan(h: dict, ltp: Optional[float] = None, force_market: bool = False)
         # the channel's "active" sends an at / zone entry at market; an above / below level still rests at its trigger
         if allowed and m != "market":
             mk["what"] = f"{side} at market now (the channel said active)"
+        if (allowed or force_market) and m != "market":
+            why = _market_past(h, e, buy, ltp, chase)       # 🏃 the activation at market obeys the same cap
+            if why:
+                return {**mk, "refuse": why}
         return mk
     lo, hi = float(e["lo"]), float(e.get("hi") or e["lo"])
     if pl.is_spot(e):
@@ -618,8 +654,8 @@ def entry_plan(h: dict, ltp: Optional[float] = None, force_market: bool = False)
                "text": f"SL trigger {pl.fmt(lo)}", "what": f"a {side} stop order rests on Kite at {pl.fmt(lo)} (it fills when the premium trades {pl.fmt(lo)} or {'above' if buy else 'below'})"}
         if ltp is not None and ((buy and ltp >= lo) or (not buy and ltp <= lo)):
             past = abs(ltp - lo) / lo if lo else 0.0
-            if past > CHASE_MAX:
-                out["refuse"] = f"already {round(past * 100)} % past the level {pl.fmt(lo)} (now {pl.fmt(ltp)}) · not chased"
+            if past > chase:
+                out["refuse"] = chase_refusal(lo, ltp, past)
                 return out
             return {**mk, "level": lo, "level_kind": "premium", "what": f"{side} at market now (already past {pl.fmt(lo)}: now {pl.fmt(ltp)})",
                     "past": True}
@@ -653,7 +689,7 @@ def entry_ltp(h: dict, client, now: datetime) -> Optional[float]:
 def _send_or_market(config, client, h: dict, ep: dict, now: datetime, by: str) -> dict:
     """_send_entry, with ONE retry: an SL / SL-M entry Kite refuses because the premium already trades past the trigger
     ("Trigger price for stoploss buy orders should be higher than the last traded price (670.30)", 30 Nov) is planned
-    again at Kite's own last price: entry_plan then says MARKET (within CHASE_MAX: sent now, its own row; the failed row
+    again at Kite's own last price: entry_plan then says MARKET (within the chase cap, tips.kite_chase_pct: sent now, its own row; the failed row
     stays) or refuse (past the cap: that refusal is raised). Any other refusal is raised as it was. Returns the plan sent."""
     try:
         _send_entry(config, client, h, ep, now, by)
@@ -667,7 +703,7 @@ def _send_or_market(config, client, h: dict, ep: dict, now: datetime, by: str) -
         if not m:
             raise
         last = m.group(2).rstrip(".")
-        ep2 = entry_plan(h, float(last))
+        ep2 = entry_plan(h, float(last), chase=chase_max(config))
         if ep2.get("refuse"):
             _log(k, now, f"Kite: SL trigger {pl.fmt(ep.get('trigger'))} refused (last {last}) · {ep2['refuse']}")
             raise TipsError(409, ep2["refuse"])
@@ -690,7 +726,7 @@ def place_entry(config, client, hid: int, lots: Optional[int] = None, by: str = 
         n = int(lots) if lots is not None else default_lots(config, h)
         _check(guards(config, client, h, n, now, "entry"))
         qty = n * int(h["lot_size"])
-        ep = entry_plan(h, entry_ltp(h, client, now))
+        ep = entry_plan(h, entry_ltp(h, client, now), chase=chase_max(config))
         if ep.get("refuse"):
             raise TipsError(409, ep["refuse"])
         try:                                            # 🤖 the pre-flight read (tips.ai_preflight): queued, the arm goes on at once
@@ -769,7 +805,7 @@ def _fire(config, client, h: dict, now: datetime, by: str, why: str, notify: boo
         disarm(config, client, h, now, f"not sent: {bad['text']}", notify=notify)
         raise TipsError(409, bad["text"])
     ltp = entry_ltp(h, client, now)
-    ep = entry_plan(h, ltp, force_market=force_market or was == "armed_watch")
+    ep = entry_plan(h, ltp, force_market=force_market or was == "armed_watch", chase=chase_max(config))
     if ep.get("refuse"):
         disarm(config, client, h, now, ep["refuse"], notify=notify)
         raise TipsError(409, ep["refuse"])
@@ -2325,7 +2361,7 @@ def legs_view(config, h: dict) -> list[dict]:
     if e_lg.get("status") == "complete" and e_lg.get("filled_px") is not None:
         e_detail = f"{lots} lot{'s' if lots != 1 else ''} · {config.tips.kite_product} · {rupees(e_lg['filled_px'] * (e_lg.get('filled_qty') or qty))}"
     arm = k.get("arm") or {}
-    ep = arm if arm else ({"kind": None} if e_lg else entry_plan(h, bk.last_ltp(h)))   # a placed entry shows its own order
+    ep = arm if arm else ({"kind": None} if e_lg else entry_plan(h, bk.last_ltp(h), chase=chase_max(config)))   # a placed entry shows its own order
     extra = {"premium": prem, "arm_kind": ep.get("kind"), "what": ep.get("what") or "", "refuse": ep.get("refuse")}
     if k["state"] == "armed_watch":
         now_i = index_ltp(h)
@@ -2556,7 +2592,7 @@ def hint_kite(config, h: dict) -> dict:
             "beyond_t2": max(0, len((h.get("plan") or {}).get("targets") or []) - (3 if any(d["leg"] == "t3" for d in legs) else 2)),
             "arm": k.get("arm"), "by": k.get("by"), "check": k.get("check"), "ai": k.get("ai"), "auto": auto_tag(config, h),
             "needs_activation": needs_activation(h) and k["state"] in ("none", "armed_wait"),
-            "entry_what": (k.get("arm") or entry_plan(h, bk.last_ltp(h))).get("what") or "",
+            "entry_what": (k.get("arm") or entry_plan(h, bk.last_ltp(h), chase=chase_max(config))).get("what") or "",
             "level_kind": entry_of(h).get("level_kind") if entry_of(h).get("mode") not in (None, "market") else None,
             "time_stop": (h.get("plan") or {}).get("time_stop"), "hold_to_expiry": bool((h.get("plan") or {}).get("hold_to_expiry")),
             "add": k.get("add"), "add_offer": add_offer(h), "add_why": k.get("add_why"), "follow_adds": bool(getattr(config.tips, "kite_follow_adds", False)),

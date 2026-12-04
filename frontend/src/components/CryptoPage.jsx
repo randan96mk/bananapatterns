@@ -5,6 +5,7 @@ import { cssVar, useTheme } from '../theme';
 import { useIsPhone } from '../useMedia';
 import { ampm } from '../timefmt';
 import { Head, Chip, Panel, FixedTable, Cards, Card, Seg, Switch, Tag, AiTag } from './ui2';
+import ScalperPage from './ScalperPage';
 
 // ₿ BTC pivot patterns · ALERTS ONLY (nothing here places, sizes or books an order). Delta Exchange candles (public,
 // no key), the previous day's pivot levels, 16 candle patterns at S1–S3 / R1–R3, a Telegram line with a chart
@@ -518,7 +519,7 @@ function Inputs({ d, onSaved }) {
   </Panel>;
 }
 
-export default function CryptoPage() {
+function SweepPage({ tabs }) {
   const live = useLive('crypto');
   const phone = useIsPhone();
   const [d, setD] = useState(null);
@@ -699,6 +700,7 @@ export default function CryptoPage() {
       <Chip c={hours.quiet_until ? 'warn' : ''}>{hours.text || 'alerts …'}</Chip>
       <Chip c="warn" title="alerts only: nothing here places an order">alerts only · no orders</Chip>
     </Head>
+    {tabs}
     {err && <div className="rbanner bad">{err}</div>}
     <div className={`btc-grid ${inputsOpen ? 'open' : ''}`}>
       <div className="btc-left">
@@ -819,4 +821,30 @@ export default function CryptoPage() {
       {inputsOpen && <Inputs d={d} onSaved={load} />}
     </div>
   </div>;
+}
+
+// The BTC page: two sub-tabs. "1-min scalper" (default) and "levels & sweeps" (the pivot / sweep page above, unchanged).
+// #/strategies/crypto/scalper · #/strategies/crypto/sweeps; a detection id in the hash (the alert's chart button) opens the sweeps.
+const SUBS = [['scalper', '1-min scalper'], ['sweeps', 'levels & sweeps', 'old view']];
+const subFromHash = () => {
+  const p = window.location.hash.replace(/^#\/?/, '').split('/');
+  if (p[1] !== 'crypto') return null;
+  return /^\d+$/.test(p[2] || '') ? 'sweeps' : SUBS.some(([k]) => k === p[2]) ? p[2] : null;
+};
+export default function CryptoPage() {
+  const [sub, setSub] = useState(() => { const h = subFromHash(); if (h) return h; try { return localStorage.getItem('bp.btc.sub') === 'sweeps' ? 'sweeps' : 'scalper'; } catch { return 'scalper'; } });
+  useEffect(() => {
+    const on = () => { const h = subFromHash(); if (h) setSub(h); };
+    window.addEventListener('hashchange', on); window.addEventListener('popstate', on);
+    return () => { window.removeEventListener('hashchange', on); window.removeEventListener('popstate', on); };
+  }, []);
+  const pick = (k) => {
+    setSub(k);
+    try { localStorage.setItem('bp.btc.sub', k); } catch { /* private mode */ }
+    const want = `#/strategies/crypto/${k}`;
+    if (window.location.hash !== want) window.history.replaceState(null, '', want);
+  };
+  const tabs = <div className="subtabs scx-tabs" role="tablist">{SUBS.map(([k, l, m]) => <button key={k} type="button" role="tab" aria-selected={sub === k}
+    className={sub === k ? 'on' : ''} onClick={() => pick(k)}>{l}{m && <span className="m">{m}</span>}</button>)}</div>;
+  return sub === 'sweeps' ? <SweepPage tabs={tabs} /> : <ScalperPage tabs={tabs} />;
 }
