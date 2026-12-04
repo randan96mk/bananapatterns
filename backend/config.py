@@ -811,6 +811,7 @@ CRYPTO_TOUCHES = (0, 1, 2)             # first N touches of (level, direction) p
 CRYPTO_SESSION_WEIGHTS = ("marks", "alerts")
 CRYPTO_ATR_FLOORS = (0.0, 40.0, 80.0)
 CRYPTO_STOP_MODES = ("wick", "fixed")
+CRYPTO_SCALP_ALERTS = ("all", "signal", "session")   # the scalper's Telegram level: every event · one per signal · per session
 PIVOT_TYPES = ("traditional", "fibonacci", "woodie", "classic", "camarilla", "dm")
 
 
@@ -922,6 +923,7 @@ class CryptoConfig:
     scalp_filter_min_target: float = 0.0   # FILTER_MIN_TARGET_PTS: skip when 1.5 R < this (0 = off; e.g. 90)
     scalp_filter_extension: bool = False   # FILTER_EXTENSION: skip a short after a new 30-min low in the last 3 candles (mirror for longs)
     scalp_telegram: bool = True            # a Telegram line per entry, per lot exit, breakeven move and session end (kind "crypto")
+    scalp_alerts: str = "all"              # all: every event · signal: one message per closed signal · session: the session summary only
 
 
 def check_crypto(sec: "CryptoConfig") -> None:
@@ -993,6 +995,8 @@ def check_crypto(sec: "CryptoConfig") -> None:
             raise ValueError(f"{k} must be {lo:g} … {hi:g}")
     if float(sec.scalp_sl_min) > float(sec.scalp_sl_max):
         raise ValueError("scalp_sl_min must be ≤ scalp_sl_max")
+    if sec.scalp_alerts not in CRYPTO_SCALP_ALERTS:
+        raise ValueError(f"scalp_alerts must be one of {list(CRYPTO_SCALP_ALERTS)}")
     if int(sec.scalp_no_entry_last_min) >= int(sec.scalp_session_min):
         raise ValueError("scalp_no_entry_last_min must be less than scalp_session_min")
 

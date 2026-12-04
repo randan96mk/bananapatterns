@@ -416,6 +416,113 @@ def test_scalp_telegram_off(monkeypatch):
     assert tg.sent == []
 
 
+# --- the Telegram level (crypto.scalp_alerts: all | signal | session) -----------------------------------------------------------
+
+def _walk(c, monkeypatch):
+    """Switched on → entry SHORT → breakeven → Lot A target → (trail on) Lot B trail stop → switched off → session end.
+    Returns (the messages sent, the closed row)."""
+    tg = telegram(monkeypatch)
+    eng = _engine(c)
+    out, now = _run_entry(c, eng)
+    sig = out["entry"]
+    e, d = sig["entry_level"], sig["dist"]
+    eng.step(now + 5, ltp=e - 0.8 * d - 1)                                   # +0.8 R: SL to breakeven
+    eng.step(now + 10, ltp=sig["target"] - 1)                                # Lot A target (trail on: Lot B runs)
+    if c.crypto.scalp_trail:
+        eng.step(now + 15, ltp=e)                                            # back up through the runner SL: trail stop
+    row = sc.load_signal(sig["id"])
+    assert row["phase"] == "closed"
+    c.crypto.scalper = False
+    r = eng.step(now + 20, ltp=e)
+    assert r["session_ended"]
+    return [h for _, h in tg.sent], row
+
+
+def test_alerts_all_every_event_trail_on(monkeypatch):
+    msgs, row = _walk(scfg(), monkeypatch)
+    i = row["id"]
+    assert [m.split(" · ")[0] for m in msgs] == ["₿ scalp switched on", f"₿ scalp #{i}", f"₿ scalp #{i}", f"₿ scalp #{i}", f"₿ scalp #{i}",
+                                                 "₿ scalp switched off", "₿ scalp session 1 ended"]
+    assert "SHORT · entry 60,690" in msgs[1] and "SL to breakeven 60,690" in msgs[2]
+    assert f"Lot A target {sc.px(row['target'])}" in msgs[3] and "Lot B trail stop" in msgs[4]
+    assert "ends now" in msgs[5] and "\n" not in msgs[6]                     # no per-signal lines at "all"
+
+
+def test_alerts_signal_one_message_per_signal_trail_on(monkeypatch):
+    msgs, row = _walk(scfg(scalp_alerts="signal"), monkeypatch)
+    assert len(msgs) == 4 and msgs[0].startswith("₿ scalp switched on") and msgs[2].startswith("₿ scalp switched off")
+    lines = msgs[1].split("\n")
+    sl0 = row["entry_level"] + row["dist"]                                   # the first SL, not the breakeven one
+    assert lines == [f"₿ scalp #{row['id']} · SHORT · entry 60,690 · SL {sc.px(sl0)} · target {sc.px(row['target'])} · 2 lots (A 1 · B 1)",
+                     f"Lot A target {sc.px(row['target'])} (seen {sc.px(row['a_exit_seen'])}) · {sc.fpts(row['a_pts'])} pts",
+                     f"Lot B trail stop {sc.px(row['b_exit_level'])} (seen 60,690) · {sc.fpts(row['b_pts'])} pts",
+                     f"result {sc.fpts(row['pts_total'])} pts · fees {sc.px(row['fees'])} · net {sc.fpts(row['net'])} pts · "
+                     f"{row['r']:+.2f} R · fixed-only {sc.fpts(row['pts_fixed_only'])} · runner edge {sc.fpts(row['runner_edge'])}"]
+    assert msgs[3].startswith("₿ scalp session 1 ended") and "\n" not in msgs[3]
+
+
+def test_alerts_signal_trail_off_no_lot_b(monkeypatch):
+    msgs, row = _walk(scfg(scalp_alerts="signal", scalp_trail=False), monkeypatch)
+    lines = msgs[1].split("\n")
+    assert len(msgs) == 4 and len(lines) == 4 and lines[1].startswith("Lot A target")
+    assert lines[2] == f"no Lot B · trail off, both lots {sc.fpts(row['b_pts'])} pts" and row["runner_edge"] == 0
+    assert lines[3].endswith("runner edge +0")
+
+
+def test_alerts_all_trail_off(monkeypatch):
+    msgs, row = _walk(scfg(scalp_trail=False), monkeypatch)
+    assert len(msgs) == 6                                                    # on, entry, breakeven, both lots in one, off, session
+    assert "Lot A target" in msgs[3] and "Lot B target" in msgs[3]
+
+
+def test_alerts_session_only_the_summary_with_a_line_per_signal(monkeypatch):
+    for trail in (True, False):
+        with get_db() as conn:
+            conn.execute("DELETE FROM crypto_scalp_signals")
+            conn.execute("DELETE FROM crypto_scalp_sessions")
+            conn.execute("DELETE FROM sent_alerts")
+        msgs, row = _walk(scfg(scalp_alerts="session", scalp_trail=trail), monkeypatch)
+        assert len(msgs) == 3 and msgs[0].startswith("₿ scalp switched on") and msgs[1].startswith("₿ scalp switched off")
+        head, line = msgs[2].split("\n")
+        assert head.startswith("₿ scalp session 1 ended") and "1 signal · 0 losses" in head
+        b = "B trail stop" if trail else "B target"
+        assert line == f"#{row['id']} {sc._hm(row['entry_at'])} · SHORT · A target · {b} · net {sc.fpts(row['net'])} pts"
+
+
+def test_alerts_always_sent_at_level_session(monkeypatch):
+    tg = telegram(monkeypatch)
+    c = scfg(scalp_alerts="session", scalp_max_losses=1)
+    eng = _engine(c)
+    out, now = _run_entry(c, eng)
+    eng.step(now + 5, ltp=out["entry"]["sl"] + 1)                            # a loss: the max (1) reached
+    eng.step(now + 6, ltp=out["entry"]["sl"] + 1)
+    msgs = [h for _, h in tg.sent]
+    assert msgs[0].startswith("₿ scalp switched on · session 1 starts · ")
+    assert msgs[1:] == ["₿ scalp · 1 losing signals · no new entries until the next session"]     # once; no entry / exit lines
+    svc = sc.ScalperService(_State(c), clock=lambda: now)
+    svc.active_since, svc.candles_at, svc.ticker_at = now, now + 5, now + 50
+    svc.feed_alerts(now + 90)
+    assert len(tg.sent) == 2                                                 # 90 s: not yet
+    svc.feed_alerts(now + 96)
+    svc.feed_alerts(now + 120)
+    assert [h for _, h in tg.sent][2:] == ["₿ scalp · feed error · candles stale 91 s"]               # once per outage
+    svc.feed_alerts(now + 141)
+    assert tg.sent[-1][1] == "₿ scalp · feed error · ticker stale 91 s"
+    svc.candles_at = now + 200                                               # back, then a new outage
+    svc.feed_alerts(now + 291)
+    assert tg.sent[-1][1] == "₿ scalp · feed error · candles stale 91 s" and len(tg.sent) == 5
+    c.crypto.scalper = False
+    eng.step(now + 300, ltp=60690.0)
+    assert tg.sent[-2][1].startswith("₿ scalp switched off · session 1 (") and tg.sent[-2][1].endswith(") ends now")
+    assert tg.sent[-1][1].startswith("₿ scalp session 1 ended") and "\n#" in tg.sent[-1][1]
+    c.crypto.scalp_telegram = False                                          # the master switch: nothing at any level
+    n = len(tg.sent)
+    c.crypto.scalper = True
+    eng.step(now + 400, ltp=60690.0)
+    svc.feed_alerts(now + 900)
+    assert len(tg.sent) == n
+
+
 def test_delta_broker_refuses_every_call():
     d = brk.Delta()
     for call in (lambda: d.open("short", 1, 60000), lambda: d.exit_at_level("short", 1, 60000, 60001),
@@ -468,15 +575,19 @@ def test_config_defaults_and_validation():
     assert (d.scalper, d.scalp_trail, d.scalp_qty, d.scalp_session_min, d.scalp_max_signals, d.scalp_max_losses, d.scalp_cooldown_s,
             d.scalp_no_entry_last_min, d.scalp_rr, d.scalp_be_r, d.scalp_time_stop_min, d.scalp_floor_r, d.scalp_trail_atr,
             d.scalp_runner_max_min, d.scalp_sl_min, d.scalp_sl_max, d.scalp_fee_pct, d.scalp_filter_min_target,
-            d.scalp_filter_extension, d.scalp_telegram, d.sweep_alerts) == \
-        (False, True, 2, 60, 10, 4, 60, 4, 1.5, 0.8, 6, 0.5, 1.0, 20, 30.0, 150.0, 0.05, 0.0, False, True, False)
+            d.scalp_filter_extension, d.scalp_telegram, d.scalp_alerts, d.sweep_alerts) == \
+        (False, True, 2, 60, 10, 4, 60, 4, 1.5, 0.8, 6, 0.5, 1.0, 20, 30.0, 150.0, 0.05, 0.0, False, True, "all", False)
     a = AppConfig()
-    for bad in ({"scalp_qty": 0}, {"scalp_qty": 21}, {"scalp_sl_min": 200}, {"scalp_rr": 0}, {"scalp_no_entry_last_min": 60}):
+    for bad in ({"scalp_qty": 0}, {"scalp_qty": 21}, {"scalp_sl_min": 200}, {"scalp_rr": 0}, {"scalp_no_entry_last_min": 60},
+                {"scalp_alerts": "loud"}, {"scalp_alerts": ""}):
         with pytest.raises(ValueError):
             a.update_section("crypto", bad)
     assert a.crypto.scalp_qty == 2
     a.update_section("crypto", {"scalp_qty": "3", "scalper": "true"})
     assert a.crypto.scalp_qty == 3 and a.crypto.scalper is True
+    for lv in ("signal", "session", "all"):
+        a.update_section("crypto", {"scalp_alerts": lv})
+        assert a.crypto.scalp_alerts == lv
 
 
 def test_sweep_alerts_switch_quiets_the_old_strategy(monkeypatch):
@@ -554,6 +665,10 @@ def test_routes_payload_keys(api, monkeypatch):
     assert api.put("/api/crypto/scalp/settings", json={"scalp_qty": 0}).status_code == 422
     r = api.put("/api/crypto/scalp/settings", json={"scalp_qty": 4, "scalp_trail": False})
     assert r.status_code == 200 and r.json()["qty"] == 4 and r.json()["trail"] is False
+    assert r.json()["params"]["scalp_alerts"] == "all"
+    assert api.put("/api/crypto/scalp/settings", json={"scalp_alerts": "loud"}).status_code == 422
+    r = api.put("/api/crypto/scalp/settings", json={"scalp_alerts": "signal"})
+    assert r.status_code == 200 and r.json()["params"]["scalp_alerts"] == "signal" and routes.S().config.crypto.scalp_alerts == "signal"
     f = api.post("/api/crypto/scalp/flat").json()
     assert f["ok"] and f["scalp"]["live"] is None
     done = sc.load_signal(live["id"])

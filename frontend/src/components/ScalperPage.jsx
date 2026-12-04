@@ -4,7 +4,7 @@ import { useLiveOr, push } from '../services/live';
 import { cssVar, useTheme } from '../theme';
 import { useIsPhone } from '../useMedia';
 import { clock } from '../timefmt';
-import { Head, Chip, Switch } from './ui2';
+import { Head, Chip, Switch, Seg } from './ui2';
 
 // ₿ BTC · 1-min trend-pullback scalper (PAPER: nothing reaches Delta's private API). Reads GET /api/crypto/scalp (stream
 // topic "crypto_scalp", a 10 s re-read when the stream is quiet) and GET /api/crypto/scalp/candles; the switches and the
@@ -66,7 +66,12 @@ const SETS = [
   ['scalp_no_entry_last_min', 'no entry in the last', 'm', 4], ['scalp_fee_pct', 'fees (taker, per side)', '%', 0.05],
   ['scalp_filter_min_target', 'filter · min target (0 = off)', 'pts', 0], ['scalp_filter_extension', 'filter · extension (new 30-min low / high)', 'bool', false],
   ['scalp_telegram', 'Telegram lines (entry · exits · session end)', 'bool', true],
+  ['scalp_alerts', 'Telegram level', 'alerts', 'all'],
 ];
+// the Telegram level (crypto.scalp_alerts); switched on / off, max losing signals and a stale feed are sent at every level
+const ALERTS = [['all', 'every event', 'entry, breakeven move, each lot exit and the session end'],
+  ['signal', 'per signal', 'one message when a signal is fully closed (entry, Lot A, Lot B, result) + the session end'],
+  ['session', 'per session', 'only the session end summary, one line per signal']];
 const DEFAULTS = Object.fromEntries(SETS.map(([k, , , d]) => [k, d]));
 const paramsOf = (d) => { const p = d?.params || {}; const o = { ...DEFAULTS }; SETS.forEach(([k]) => { const v = p[k] ?? p[k.replace(/^scalp_/, '')]; if (v != null) o[k] = v; }); return o; };
 
@@ -255,6 +260,8 @@ function Strip({ d, P, save, busy, phone }) {
       <b className={on ? 'up' : 'muted'}>strategy · {on ? 'ON' : 'OFF'}</b></span><span className="sep" />
     <span className="it"><Switch on={trail} disabled={busy} onChange={(v) => save({ scalp_trail: v })} title="on: Lot A takes the target, Lot B trails · off: the whole position exits like Lot A" />
       <span>runner trail · <b className={trail ? 'up' : 'muted'}>{trail ? 'ON' : 'OFF'}</b> <span className="muted">{trail ? '(50/50)' : '(all at target)'}</span></span></span><span className="sep" />
+    <span className="it" title="Telegram level · switched on / off, max losing signals and a stale feed are sent at every level"><span className="k">alerts</span>
+      <Seg small opts={ALERTS} v={P.scalp_alerts} set={(v) => { if (!busy && v !== P.scalp_alerts) save({ scalp_alerts: v }); }} /></span><span className="sep" />
     <span className="it"><span className="k">lots</span><span className="scx-lots">
       <button type="button" disabled={busy || qty <= 1} onClick={() => setQty(qty - 1)} aria-label="one lot less">−</button><span className="box mono">{qty}</span>
       <button type="button" disabled={busy || qty >= 20} onClick={() => setQty(qty + 1)} aria-label="one lot more">+</button>
@@ -439,9 +446,9 @@ function Settings({ P, save, busy }) {
   const changed = SETS.map(([k]) => k).filter((k) => draft && String(draft[k]) !== String(P[k]));
   const set = (k, v) => setDraft({ ...(draft || P), [k]: v });
   const go = async () => {
-    const bad = changed.filter((k) => typeof DEFAULTS[k] !== 'boolean' && (cur[k] === '' || Number.isNaN(+cur[k])));
+    const bad = changed.filter((k) => typeof DEFAULTS[k] === 'number' && (cur[k] === '' || Number.isNaN(+cur[k])));
     if (bad.length) { setMsg(`not a number: ${bad.join(', ')}`); return; }
-    const vals = Object.fromEntries(changed.map((k) => [k, typeof DEFAULTS[k] === 'boolean' ? !!cur[k] : +cur[k]]));
+    const vals = Object.fromEntries(changed.map((k) => [k, typeof DEFAULTS[k] === 'boolean' ? !!cur[k] : typeof DEFAULTS[k] === 'string' ? cur[k] : +cur[k]]));
     const r = await save(vals);
     if (r.ok) { setDraft(null); setMsg('Saved · applies from the next signal'); } else setMsg(r.why);
   };
@@ -450,6 +457,7 @@ function Settings({ P, save, busy }) {
       <span className="m">applies from the next signal · open trades keep the values they started with</span></button>
     {open && <><div className="scx-set">{SETS.map(([k, l, u]) => <div key={k} className={changed.includes(k) ? 'ch' : ''}><span className="k">{l}</span>
       {u === 'bool' ? <span className="v"><Switch on={!!cur[k]} onChange={(v) => set(k, v)} /> {cur[k] ? 'ON' : 'OFF'}</span>
+        : u === 'alerts' ? <span className="v"><Seg small opts={ALERTS} v={cur[k]} set={(v) => set(k, v)} /></span>
         : <span className="v"><input className="btc-in" inputMode="decimal" value={String(cur[k] ?? '')} onChange={(e) => set(k, e.target.value)} aria-label={l} /><span className="u">{u}</span></span>}</div>)}</div>
     <div className="scx-save"><button type="button" className="btn small" disabled={busy || !changed.length} onClick={go}>Save{changed.length ? ` (${changed.length})` : ''}</button>
       <button type="button" className="btn ghost small" disabled={busy} onClick={() => { setDraft({ ...P, ...DEFAULTS }); setMsg('defaults filled · Save to keep'); }}>Reset to defaults</button>
@@ -463,7 +471,8 @@ const Legend = () => <div className="scx-leg">
   <span><i className="d" style={{ borderColor: C.sl }} />SL</span><span><i className="d" style={{ borderColor: C.be }} />BE</span><span><i className="d" style={{ borderColor: C.target }} />target</span>
   <span><i style={{ background: C.trail }} />runner trail (stepped · only tightens)</span><span>▼▲ entry · ● lot exit</span><span><i style={{ background: C.ses, opacity: 0.3, height: 8 }} />session</span>
   <span>mode <Mode m="paper" /> · <Mode m="real" /></span><span>row: <b className="run">amber</b> open · <b className="down">red</b> loss · <b className="up">green</b> closed</span>
-  <span>exit reasons: target · stop · breakeven · time stop (phase 1, both lots) · trail stop · EMA9 break · runner max · session end · owner</span></div>;
+  <span>exit reasons: target · stop · breakeven · time stop (phase 1, both lots) · trail stop · EMA9 break · runner max · session end · owner</span>
+  <span>Telegram alerts: <b>every event</b> entry, breakeven, each lot exit, session end · <b>per signal</b> one message when a signal closes (entry, Lot A, Lot B, result) + the session end · <b>per session</b> the session end only, one line per signal · at every level: switched on / off, max losing signals, a feed stale &gt; 90 s</span></div>;
 
 export default function ScalperPage({ tabs }) {
   const phone = useIsPhone();

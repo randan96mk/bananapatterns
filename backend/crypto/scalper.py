@@ -48,6 +48,7 @@ TICK_STALE_S = 5                 # a last traded price older than this is not "n
 PRE_TICKS_S = 60                 # ticks kept for the record before an entry
 TICKER_URL = "https://api.india.delta.exchange/v2/tickers/{symbol}"   # the host backend/crypto/derivs.py reads
 TICKER_TIMEOUT_S = 2.0
+FEED_STALE_S = 90                # a Telegram line (every level) when the candles or the ticker are older than this
 SWING_PAD = 5.0                  # §4 swing high + 5 / swing low − 5
 TOUCH_ATR = 0.15                 # §3 trigger A: within 0.15 × ATR14 of EMA9
 RSI_SHORT = (25.0, 55.0)
@@ -637,17 +638,61 @@ def exit_lines(sig: dict, evs: list[dict], p: dict) -> list[str]:
     return out
 
 
-def session_line(s: dict) -> str:
-    """'₿ scalp session 3 ended · 2:00 PM–3:00 PM · 4 signals · 1 loss · +142 pts · fees 240 · net −98 pts'."""
+def compose_signal(sig: dict, p: dict) -> list[str]:
+    """Level "signal": ONE message when a signal is fully closed, from its stored row: the entry (side, price, the first SL,
+    target, lots), Lot A's exit, Lot B's exit (or "no Lot B" with the trail off / a single exit), the result."""
+    sid, s = sig["id"], SGN[sig["side"]]
+    q = int(sig["qty_total"])
+    sl0 = float(sig["entry_level"]) - s * float(sig["dist"])           # the row's sl is the breakeven level once moved
+    out = [f"₿ scalp #{sid} · {sig['side'].upper()} · entry {px(sig['entry_level'])} · SL {px(sl0)} · target {px(sig['target'])} · "
+           f"{q} lot{'s' if q != 1 else ''} (A {sig['qty_a']} · B {sig['qty_b']})"]
+
+    def lot(k: str) -> str:
+        seen = sig.get(f"{k}_exit_seen")
+        lvl = sig.get(f"{k}_exit_level")
+        seen_txt = f" (seen {px(seen)})" if seen is not None and lvl is not None and round(seen, 2) != round(lvl, 2) else ""
+        return f"Lot {k.upper()} {reason_word(sig.get(f'{k}_reason'), p)} {px(lvl)}{seen_txt} · {fpts(sig.get(f'{k}_pts'))} pts"
+
+    out.append(lot("a"))
+    if not int(sig.get("qty_b") or 0):
+        out.append("no Lot B · 1 lot")
+    elif sig.get("b_exit_at") == sig.get("a_exit_at") and sig.get("b_reason") == sig.get("a_reason"):
+        out.append(f"no Lot B · {'trail off' if not p.get('trail', True) else 'single exit'}, both lots {fpts(sig.get('b_pts'))} pts")
+    else:
+        out.append(lot("b"))
+    r = f"{float(sig.get('r') or 0):+.2f}".replace("-", "−")
+    out.append(f"result {fpts(sig.get('pts_total'))} pts · fees {px(sig.get('fees') or 0)} · net {fpts(sig.get('net'))} pts · {r} R · "
+               f"fixed-only {fpts(sig.get('pts_fixed_only'))} · runner edge {fpts(sig.get('runner_edge'))}")
+    return out
+
+
+def signal_brief(sig: dict, p: Optional[dict] = None) -> str:
+    """Level "session": one line per signal, '#17 2:03 PM · SHORT · A target · B trail stop · net +12.5 pts'."""
+    b = f"B {reason_word(sig.get('b_reason'), p)}" if int(sig.get("qty_b") or 0) else "no Lot B"
+    if sig.get("phase") != "closed":
+        return f"#{sig['id']} {_hm(sig['entry_at'])} · {sig['side'].upper()} · open"
+    return f"#{sig['id']} {_hm(sig['entry_at'])} · {sig['side'].upper()} · A {reason_word(sig.get('a_reason'), p)} · {b} · net {fpts(sig.get('net'))} pts"
+
+
+def session_line(s: dict, rows: Optional[list[dict]] = None, p: Optional[dict] = None) -> str:
+    """'₿ scalp session 3 ended · 2:00 PM–3:00 PM · 4 signals · 1 loss · +142 pts · fees 240 · net −98 pts'; with `rows`
+    (level "session": the session's signals) one more line per signal."""
     n, lo = int(s.get("signals") or 0), int(s.get("losses") or 0)
-    return (f"₿ scalp session {session_number(s)} ended · {_hm(s['started'])}–{_hm(s.get('ended') or s['ends'])} · {n} signal{'s' if n != 1 else ''} · "
+    head = (f"₿ scalp session {session_number(s)} ended · {_hm(s['started'])}–{_hm(s.get('ended') or s['ends'])} · {n} signal{'s' if n != 1 else ''} · "
             f"{lo} loss{'es' if lo != 1 else ''} · {fpts(s.get('points_level'))} pts · fees {px(s.get('fees') or 0)} · net {fpts(s.get('net_level'))} pts")
+    return "\n".join([head] + [signal_brief(r, p) for r in rows or []])
 
 
-def telegram(config, key: str, lines: list[str]) -> bool:
-    """One message (kind "crypto") when crypto.scalp_telegram is on and Telegram is set up; dedupe by key."""
+def telegram(config, key: str, lines: list[str], level_needed="always") -> bool:
+    """One message (kind "crypto") when crypto.scalp_telegram is on (the master switch) and Telegram is set up; dedupe by
+    key. `level_needed`: "always" (switched on / off, max losses, feed errors, the session end), or the level(s) of
+    crypto.scalp_alerts the message belongs to ("all": entries, exits, breakeven; "signal": the per-signal message)."""
     if not lines or not getattr(config.crypto, "scalp_telegram", True):
         return False
+    if level_needed != "always":
+        need = (level_needed,) if isinstance(level_needed, str) else tuple(level_needed)
+        if getattr(config.crypto, "scalp_alerts", "all") not in need:
+            return False
     from backend.crypto import signals as sg
     try:
         n = sg.notifier(config)
@@ -729,8 +774,20 @@ class Engine:
             save_signal(sig)
             save_totals(sig["session_id"])
             key_t = int(now)
-            telegram(self.config, f"scalp|{sig['id']}|{key_t}|{len(sig.get('events_json') or [])}", exit_lines(sig, evs, p))
+            telegram(self.config, f"scalp|{sig['id']}|{key_t}|{len(sig.get('events_json') or [])}", exit_lines(sig, evs, p), "all")
+            self._closed(sig, p)
         return evs
+
+    def _closed(self, sig: dict, p: dict, max_losses: bool = True) -> None:
+        """A signal fully closed: the per-signal message (level "signal", from the stored row) and, once per session,
+        "max losing signals reached" (every level)."""
+        if sig.get("phase") != "closed":
+            return
+        row = load_signal(sig["id"]) or sig
+        telegram(self.config, f"scalp|{sig['id']}|signal", compose_signal(row, p), "signal")
+        if max_losses and row.get("is_loss") and totals(sig["session_id"])["losses"] >= p["max_losses"]:
+            telegram(self.config, f"scalp|maxloss|{sig['session_id']}",
+                     [f"₿ scalp · {p['max_losses']} losing signals · no new entries until the next session"])
 
     def close_all(self, reason: str, now: float, p: dict, seen: Optional[float] = None) -> list[dict]:
         """Close the open signal's lots at market (session end, the owner)."""
@@ -745,7 +802,8 @@ class Engine:
         finish_if_flat(sig, now, p)
         save_signal(sig)
         save_totals(sig["session_id"])
-        telegram(self.config, f"scalp|{sig['id']}|{reason}|{int(now)}", exit_lines(sig, evs + [e for e in sig["events_json"][-1:] if e.get("kind") == "closed"], p))
+        telegram(self.config, f"scalp|{sig['id']}|{reason}|{int(now)}", exit_lines(sig, evs + [e for e in sig["events_json"][-1:] if e.get("kind") == "closed"], p), "all")
+        self._closed(sig, p, max_losses=reason != "session_end")
         return evs
 
     def _roll(self, now: float, p: dict, sig: Optional[dict]) -> dict:
@@ -768,15 +826,25 @@ class Engine:
         if s is None and on:
             s = start_session(sym, now, p, self.broker.mode)
             out["session_started"] = s["id"]
-        if s is not None and not on and sig is None:
-            self._end(s, now, "switched off")
-            out["session_ended"] = s["id"]
+            telegram(self.config, f"scalp|on|{s['id']}",
+                     [f"₿ scalp switched on · session {session_number(s)} starts · {_hm(s['started'])}–{_hm(s['ends'])}"])
+        if s is not None and not on:
+            self._off(s, sig)
+            if sig is None:
+                self._end(s, now, "switched off")
+                out["session_ended"] = s["id"]
         return out
+
+    def _off(self, s: dict, sig: Optional[dict]) -> None:
+        """Switched off (every level, once per session): the session that ends now, or when the open signal closes."""
+        when = f"ends when #{sig['id']} closes" if sig is not None else "ends now"
+        telegram(self.config, f"scalp|off|{s['id']}", [f"₿ scalp switched off · session {session_number(s)} ({_hm(s['started'])}–{_hm(s['ends'])}) {when}"])
 
     def _end(self, s: dict, now: float, reason: str) -> None:
         ended = min(now, float(s["ends"])) if reason == "time" else now
         end_session(s["id"], ended, reason)
-        telegram(self.config, f"scalp|session|{s['id']}", [session_line(load_session(s["id"]))])
+        rows = signals("session_id = ?", (int(s["id"]),), order="id") if getattr(self.config.crypto, "scalp_alerts", "all") == "session" else None
+        telegram(self.config, f"scalp|session|{s['id']}", [session_line(load_session(s["id"]), rows, params(self.config.crypto))])
 
     def _try_entry(self, now: float, p: dict) -> tuple[Optional[dict], Optional[str]]:
         c = self.config.crypto
@@ -822,7 +890,7 @@ class Engine:
         insert_signal(sig)
         save_totals(s["id"])
         store_ticks(sym, list(self.pre))
-        telegram(self.config, f"scalp|{sig['id']}|entry", [entry_line(sig)])
+        telegram(self.config, f"scalp|{sig['id']}|entry", [entry_line(sig)], "all")
         return sig, None
 
     def flat(self, now: Optional[float] = None, seen: Optional[float] = None) -> dict:
@@ -843,6 +911,7 @@ class Engine:
             self.close_all("owner", now, p, seen=float(price))
             s = active_session(sym)
             if s is not None and not self.config.crypto.scalper:
+                self._off(s, None)
                 self._end(s, now, "switched off")
             return {"ok": True, "id": sig["id"]}
 
@@ -883,6 +952,7 @@ class ScalperService:
         self.ticker_at: Optional[float] = None
         self.errors = 0
         self.last_error: Optional[str] = None
+        self.active_since: Optional[float] = None      # the first tick since the loop went active (the feed's age before any fetch)
 
     @property
     def config(self):
@@ -914,6 +984,7 @@ class ScalperService:
             if not active:
                 self.running = False
                 self.backfilled = False
+                self.active_since = None
                 self._wake.wait(30)
                 self._wake.clear()
                 continue
@@ -946,8 +1017,19 @@ class ScalperService:
             self.last_error = f"ticker: {type(exc).__name__}: {str(exc)[:120]}"
             return None
 
+    def feed_alerts(self, now: float) -> None:
+        """Candles or the ticker stale > FEED_STALE_S: one Telegram line (every level), once per outage (the key holds the
+        last good fetch)."""
+        for what, at in (("candles", self.candles_at), ("ticker", self.ticker_at)):
+            good = max(float(at or 0), float(self.active_since or now))
+            if now - good > FEED_STALE_S:
+                err = f" · {self.last_error}" if self.last_error else ""
+                telegram(self.config, f"scalp|feed|{what}|{int(good)}", [f"₿ scalp · feed error · {what} stale {int(now - good)} s{err}"])
+
     def tick(self, now: Optional[float] = None) -> dict:
         now = self.clock() if now is None else now
+        if self.active_since is None:
+            self.active_since = now
         sym = self.config.crypto.symbol
         if not self.backfilled or now - self.candles_at >= CANDLE_EVERY_S:
             try:
@@ -956,5 +1038,6 @@ class ScalperService:
                 self.errors += 1
                 self.last_error = f"candles: {type(exc).__name__}: {str(exc)[:120]}"
         ltp = self.poll_ltp(now)
+        self.feed_alerts(now)
         cs = [b for b in feed.closed(feed.load(sym, TF, limit=WINDOW + 2), TF, now) if b["t"] + 60 + CLOSE_GRACE_S <= self.candles_at]
         return self.engine.step(now, ltp=ltp, candles=cs[-WINDOW:])

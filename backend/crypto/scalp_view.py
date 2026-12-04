@@ -15,7 +15,7 @@ from backend.timefmt import ampm
 PARAM_KEYS = ("scalper", "scalp_trail", "scalp_qty", "scalp_session_min", "scalp_max_signals", "scalp_max_losses", "scalp_cooldown_s",
               "scalp_no_entry_last_min", "scalp_rr", "scalp_be_r", "scalp_time_stop_min", "scalp_floor_r", "scalp_trail_atr",
               "scalp_runner_max_min", "scalp_sl_min", "scalp_sl_max", "scalp_fee_pct", "scalp_filter_min_target",
-              "scalp_filter_extension", "scalp_telegram", "sweep_alerts")
+              "scalp_filter_extension", "scalp_telegram", "scalp_alerts", "sweep_alerts")
 PHASE_WORD = {"phase1": "phase 1 · both lots", "phase2": "phase 2 · runner", "closed": "closed"}
 STALE_CANDLES_S = 180
 STALE_TICKER_S = 30
