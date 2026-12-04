@@ -254,7 +254,7 @@ function Strip({ d, P, save, busy, phone }) {
     if (v && !window.confirm(`Turn the 1-min scalper ON?\n\nPAPER: every fill is simulated at the level, nothing is sent to Delta. A ${P.scalp_session_min}-minute session starts now and sessions run back to back, 24 h, until you switch it off.`)) return;
     save({ scalper: v });
   };
-  const setQty = (q) => { const v = Math.max(1, Math.min(1000, Math.round(q))); if (v !== qty) save({ scalp_qty: v }); };
+  const setQty = (q) => { const v = Math.max(1, Math.min(2000, Math.round(q))); if (v !== qty) save({ scalp_qty: v }); };
   return <div className="scx-strip">
     <span className="it"><Switch on={on} disabled={busy} onChange={askOn} title={on ? 'switch off: no new entries; an open signal still manages to its exit' : 'switch on: a session starts now'} />
       <b className={on ? 'up' : 'muted'}>strategy · {on ? 'ON' : 'OFF'}</b></span><span className="sep" />
@@ -263,8 +263,11 @@ function Strip({ d, P, save, busy, phone }) {
     <span className="it" title="Telegram level · switched on / off, max losing signals and a stale feed are sent at every level"><span className="k">alerts</span>
       <Seg small opts={ALERTS} v={P.scalp_alerts} set={(v) => { if (!busy && v !== P.scalp_alerts) save({ scalp_alerts: v }); }} /></span><span className="sep" />
     <span className="it"><span className="k">lots</span><span className="scx-lots">
-      <button type="button" disabled={busy || qty <= 1} onClick={() => setQty(qty - 1)} aria-label="one lot less">−</button><span className="box mono">{qty}</span>
-      <button type="button" disabled={busy || qty >= 20} onClick={() => setQty(qty + 1)} aria-label="one lot more">+</button>
+      <button type="button" disabled={busy || qty <= 1} onClick={() => setQty(qty - 1)} aria-label="one lot less">−</button>
+      <input className="box mono" type="number" min={1} max={2000} step={1} defaultValue={qty} key={qty} disabled={busy} aria-label="lots"
+        title="contracts per signal · 1 to 2,000 (1,000 contracts = 1 BTC) · Enter or click away to save · applies from the next signal"
+        onBlur={(e) => setQty(Number(e.target.value) || qty)} onKeyDown={(e) => { if (e.key === 'Enter') e.currentTarget.blur(); }} />
+      <button type="button" disabled={busy || qty >= 2000} onClick={() => setQty(qty + 1)} aria-label="one lot more">+</button>
       <span className="m">{trail ? `Lot A ${qa} · Lot B ${qb}` : `all ${qty} at target`}</span></span></span><span className="sep" />
     <span className="it">{S ? <><span className="k">session {S.number ?? S.id ?? ''}</span><span className="mono">{S.started_label || clockOf(S.started, false)}–{S.ends_label || clockOf(S.ends, false)}</span>
       {S.minutes_left != null && <span className="scx-chip b">{S.minutes_left} min left</span>}</> : <span className="muted">{on ? 'session starting…' : 'no session · one starts when switched on'}</span>}</span><span className="sep" />
