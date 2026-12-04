@@ -2923,13 +2923,17 @@ the gate at entry, the events), `crypto_scalp_ticks`.
 
 **Telegram** (kind `crypto`, `crypto.scalp_telegram` on): per entry `₿ scalp #17 · SHORT · entry 59,842 · SL 59,912 ·
 target 59,737 · 1R 70 · 2 lots (A 1 · B 1)`, per lot exit (reason and points, the seen price when it differs), the
-breakeven move, and the session end summary.
+breakeven move, and the session end summary. `crypto.scalp_alerts` sets the level: `all` (every event, the default),
+`signal` (one four-line message when a signal is fully closed: entry, Lot A, Lot B or "no Lot B", the result with fees,
+net, R and the runner edge; plus the session end) or `session` (only the session end summary, one line per signal).
+At every level (with `scalp_telegram` on) the switch on / off, "max losing signals reached" and a feed error (candles
+or ticker stale > 90 s, once per outage) are sent.
 
 **Settings** (config section `crypto`, also `PUT /api/crypto/scalp/settings`): `scalper` (off) · `scalp_trail` (on) ·
 `scalp_qty` 2 · `scalp_session_min` 60 · `scalp_max_signals` 10 · `scalp_max_losses` 4 · `scalp_cooldown_s` 60 ·
 `scalp_no_entry_last_min` 4 · `scalp_rr` 1.5 · `scalp_be_r` 0.8 · `scalp_time_stop_min` 6 · `scalp_floor_r` 0.5 ·
 `scalp_trail_atr` 1.0 · `scalp_runner_max_min` 20 · `scalp_sl_min` 30 · `scalp_sl_max` 150 · `scalp_fee_pct` 0.05 ·
-`scalp_filter_min_target` 0 (off) · `scalp_filter_extension` (off) · `scalp_telegram` (on) · `sweep_alerts` (off: the
+`scalp_filter_min_target` 0 (off) · `scalp_filter_extension` (off) · `scalp_telegram` (on) · `scalp_alerts` all · `sweep_alerts` (off: the
 levels & sweeps strategy's Telegram).
 
 **API.** `GET /api/crypto/scalp` (on, trail, qty, mode, the session, the live signal, this session's signals, the last 30

@@ -424,6 +424,7 @@
   "scalp_filter_min_target": 0,
   "scalp_filter_extension": false,
   "scalp_telegram": true,
+  "scalp_alerts": "all",
   "scalper": true,
   "scalp_trail": true
  },

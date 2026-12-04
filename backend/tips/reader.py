@@ -856,6 +856,24 @@ def stop_with(h: dict, act: Optional[dict], text: str) -> Optional[str]:
 PLAN_SKIP_ACTIONS = ("targets", "sl_hit", "exit", "partial", "trail")     # "tgt 1 done" states a result, not a plan
 
 
+def targets_replaceable(h: dict, posted: Optional[datetime] = None) -> bool:
+    """🎯 The channel's "TGT …" post replaces the hint's targets (not only a follow-up's own earlier list) when nothing has
+    filled and: the model filled them in (decoded targets "ai"), or one of them is implausible against the entry, or the
+    post is within 15 min of the call (4 Dec: the model put the strike 83,500 in as the target; the channel's 870/900/950
+    a minute later must win, as its SL does)."""
+    if h.get("taken") or (h.get("run") or {}).get("state") not in (None, "waiting"):
+        return False
+    if (h.get("decoded") or {}).get("targets") == "ai":
+        return True
+    ref = (h.get("entry") or {}).get("lo")
+    if ref and dc.plausible_targets(list(h.get("targets") or []), ref)[1]:
+        return True
+    try:
+        return (posted or datetime.now(IST)) - datetime.fromisoformat(h["posted_at"]) <= timedelta(minutes=15)
+    except (KeyError, TypeError, ValueError):
+        return False
+
+
 def complete_plan(config, h: dict, text: str, posted: datetime, act: Optional[dict] = None) -> Optional[str]:
     """A follow-up that carries the stop and / or targets the call itself lacked (this channel posts "BUY SENSEX 82000
     CE NEAR 460" first and "SL 410 / TGT 520/550/600+" as a reply): fill them in, rebuild the plan and restart the
@@ -897,7 +915,7 @@ def complete_plan(config, h: dict, text: str, posted: datetime, act: Optional[di
             bits.append(dc.reorder_note(posted_tg))
         if side_note:
             bits.append(side_note)
-    elif tg and had_tg and tg != list(h.get("targets") or []) and flt.recent_targets(h, posted):
+    elif tg and had_tg and tg != list(h.get("targets") or []) and (flt.recent_targets(h, posted) or targets_replaceable(h, posted)):
         old_tg = "/".join(pl.fmt(t) for t in h["targets"])      # the channel's correction a moment after its own targets post
         h["targets"], h["open_ended"] = tg, bool(d.get("open_ended"))
         bits.append(f"targets revised {old_tg} → " + "/".join(pl.fmt(t) for t in tg) + ("+" if d.get("open_ended") else "")
