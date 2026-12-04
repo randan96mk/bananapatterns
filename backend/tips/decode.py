@@ -536,6 +536,10 @@ def _apply_fill(out: dict, decoded: dict, got: dict, text: str, missing: list) -
                 decoded["stop"] = "ai"
         elif f == "targets" and isinstance(v, list):
             keep = [_num(str(x)) for x in v if _in_text(x, text)]
+            ref = (out.get("entry") or {}).get("lo")                 # 🎯 the model's targets face the same plausibility
+            keep, bad = plausible_targets([x for x in keep if x is not None], ref) if ref else (keep, [])   # check as the code's
+            if bad:                                                  # (4 Dec: the strike 83,500 filled in as the target)
+                decoded["targets_dropped"] = bad
             if keep:
                 out["targets"], decoded["targets"] = keep, "ai"
 

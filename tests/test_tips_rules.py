@@ -206,3 +206,27 @@ def test_no_target_left_means_no_targets(pushed):
     r = post(c, w, s, 2, "12:22", "TGT 600/640")
     assert r["hint_id"] == hid and r["line"].startswith("T1 600, T2 640 under the entry 652 · dropped")
     assert not bk.load(hid).get("targets")
+
+
+# --- 4 Dec: the model filled the strike in as the target; the channel's TGT post must win -----------------------------------
+
+def test_model_filled_targets_face_the_plausibility_check_and_the_channels_tgt_post_replaces_them(pushed):  # noqa: F811
+    from datetime import datetime
+    from backend.config import IST
+    from backend.tips import decode as dc
+    from backend.tips import reader as rd
+    now = datetime(2026, 11, 19, 9, 25, tzinfo=IST)
+    fill = lambda text, missing: {"side": "BUY", "entry": {"mode": "at", "lo": 818}, "targets": [83500, 83500]}
+    d = dc.decode("SENSEX 83500 CE\nCMP IS 818", now, fill)
+    assert d["entry"]["lo"] == 818 and d.get("targets") in (None, []) and d["decoded"].get("targets_dropped") == [83500, 83500]
+    # a hint that still carries the model's strike-targets (as the live card did): the channel's post replaces them
+    c, w, s = auto_setup()
+    hid = post(c, w, s, 1, "09:25", "BUY SENSEX 82300 CE AT 818\nTGT 83500/83500")["hint_id"]   # the call text carries the bad list
+    h = bk.load(hid)
+    h["targets"], h["decoded"] = [83500, 83500], {**(h.get("decoded") or {}), "targets": "ai"}
+    bk.save(h)
+    r = post(c, w, s, 2, "09:26", "ADD 2 MORE LOTS NEAR 780 IF COMES\n\nsL 700\n\nTGT 870/900/950")
+    h = bk.load(hid)
+    assert h["targets"] == [870, 900, 950] and "targets revised" in (r.get("line") or "")
+    assert rd.targets_replaceable({"targets": [83500], "entry": {"lo": 818}, "posted_at": now.isoformat(), "run": {"state": "waiting"}}, now)
+    assert not rd.targets_replaceable({"targets": [870], "entry": {"lo": 818}, "posted_at": "2026-11-19T08:00:00+05:30", "run": {"state": "waiting"}, "decoded": {}}, now)
