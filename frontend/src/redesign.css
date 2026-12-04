@@ -1039,7 +1039,8 @@ body.btc-full-open { overflow: hidden; }
 .rd .scx-strip .k { color: var(--muted); font-size: 11px; text-transform: uppercase; letter-spacing: .05em; font-family: var(--font); }
 .rd .scx-strip .sep { width: 1px; height: 22px; background: var(--border); }
 .rd .scx-lots { display: inline-flex; align-items: center; gap: 4px; }
-.rd .scx-lots .box { border: 1px solid var(--border); border-radius: 6px; padding: 0 9px; font-weight: 700; background: var(--bg); min-width: 32px; text-align: center; line-height: 20px; }
+.rd .scx-lots .box { border: 1px solid var(--border); border-radius: 6px; padding: 0 9px; font-weight: 700; background: var(--bg); min-width: 32px; width: 64px; text-align: center; line-height: 20px; height: 22px; color: var(--text); font: inherit; font-weight: 700; -moz-appearance: textfield; }
+.rd .scx-lots .box::-webkit-outer-spin-button, .rd .scx-lots .box::-webkit-inner-spin-button { -webkit-appearance: none; margin: 0; }
 .rd .scx-lots button { font: inherit; width: 22px; height: 22px; line-height: 18px; padding: 0; border: 1px solid var(--border); border-radius: 6px; background: var(--panel); color: var(--text); cursor: pointer; }
 .rd .scx-lots button:disabled { opacity: .4; cursor: default; }
 .rd .scx-lots .m { font-size: 11.5px; color: var(--muted); margin-left: 3px; }
