@@ -985,7 +985,7 @@ def check_crypto(sec: "CryptoConfig") -> None:
     for k, (lo, hi) in franges.items():
         if not lo <= float(getattr(sec, k)) <= hi:
             raise ValueError(f"{k} must be {lo:g} … {hi:g}")
-    sranges = {"scalp_qty": (1, 20), "scalp_session_min": (5, 1440), "scalp_max_signals": (1, 100), "scalp_max_losses": (1, 100),
+    sranges = {"scalp_qty": (1, 1000), "scalp_session_min": (5, 1440), "scalp_max_signals": (1, 100), "scalp_max_losses": (1, 100),
                "scalp_cooldown_s": (0, 3600), "scalp_no_entry_last_min": (0, 60), "scalp_time_stop_min": (1, 240),
                "scalp_runner_max_min": (1, 600), "scalp_rr": (0.1, 10), "scalp_be_r": (0.1, 10), "scalp_floor_r": (0, 10),
                "scalp_trail_atr": (0.1, 10), "scalp_sl_min": (1, 5000), "scalp_sl_max": (1, 5000), "scalp_fee_pct": (0, 1),
