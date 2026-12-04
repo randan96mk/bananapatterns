@@ -1133,3 +1133,16 @@ body.btc-full-open { overflow: hidden; }
 }
 .rd .scx-tab tr.r-flat td:first-child { box-shadow: inset 3px 0 0 var(--muted); }
 .rd .scx-stk .sr.r-flat { border-left: 3px solid var(--muted); }
+
+/* scalper tables: full numbers (no "…"), auto widths, sideways scroll when wider than the panel, headers drag-to-widen */
+.rd .scx-scroll { overflow-x: auto; max-width: 100%; }
+.rd .scx-sp { overflow: hidden; }
+.rd .ftab.scx-wide { table-layout: auto; width: 100%; }
+.rd .ftab.scx-wide td { overflow: visible; text-overflow: clip; }
+.rd .ftab.scx-wide th { overflow: visible; padding: 0; }
+.rd .ftab.scx-wide th .scx-rs { resize: horizontal; overflow: hidden; min-width: 40px; padding: 6px 10px; white-space: normal; }
+.rd .ftab.scx-wide th.n .scx-rs { text-align: right; }
+
+.rd .ftab.scx-wide tr.tot td.ell { white-space: normal; }
+.rd .ftab.scx-wide td { white-space: normal; }
+.rd .ftab.scx-wide td.n { white-space: nowrap; }
