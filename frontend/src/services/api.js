@@ -228,6 +228,7 @@ export const cryptoScores = (days, counted = true) => req('GET', `/api/crypto/sc
 // ₿ BTC 1-min trend-pullback scalper (PAPER: nothing reaches the broker) · stream topic "crypto_scalp" carries the GET payload
 export const getScalp = () => req('GET', '/api/crypto/scalp');
 export const scalpSessions = (days = 7) => req('GET', `/api/crypto/scalp/sessions?days=${encodeURIComponent(days)}`);
+export const scalpExportUrl = ({ session, days } = {}) => `/api/crypto/scalp/export.csv?${session != null ? `session=${encodeURIComponent(session)}` : `days=${encodeURIComponent(days || 1)}`}`;
 export const scalpCandles = (n = 180, id) => req('GET', `/api/crypto/scalp/candles?n=${encodeURIComponent(n)}${id != null ? `&id=${encodeURIComponent(id)}` : ''}`);
 export const scalpSettings = (values) => req('PUT', '/api/crypto/scalp/settings', values);
 export const scalpFlat = () => req('POST', '/api/crypto/scalp/flat');

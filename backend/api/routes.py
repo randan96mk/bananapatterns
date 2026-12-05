@@ -2717,6 +2717,14 @@ def crypto_scalp_sessions(days: int = Query(7, ge=1, le=365)):
     return sv.sessions_list(S().config, days)
 
 
+@router.get("/crypto/scalp/export.csv")
+def crypto_scalp_export(session: Optional[int] = None, days: int = Query(1, ge=1, le=365)):
+    """₿ The scalper's signals as CSV (every stored field, one row per signal): ?session=<id> or ?days=N."""
+    from backend.crypto import scalp_export as sx
+    text, name = sx.csv_text(session_id=session, days=None if session is not None else days)
+    return PlainTextResponse(text, media_type="text/csv; charset=utf-8", headers={"Content-Disposition": f'attachment; filename="{name}"'})
+
+
 @router.get("/crypto/scalp/candles")
 def crypto_scalp_candles(n: int = Query(180, ge=10, le=1500), id: Optional[int] = None):
     """₿ The scalper's chart: 1m candles (IST-shifted time), EMA9 / EMA21 / VWAP, the live (or `id`) signal's marks."""
