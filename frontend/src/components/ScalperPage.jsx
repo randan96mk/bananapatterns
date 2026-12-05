@@ -429,13 +429,16 @@ function PastSessions({ list }) {
   return <div className="scx-fold">
     <button type="button" className="fh" onClick={() => setOpen(!open)} aria-expanded={open}><span>{open ? '▾' : '▸'}</span><b>Past sessions</b><span className="scx-chip">{list.length}</span>
       <span className="m">{list.length ? `last: ${list.slice(0, 2).map(sesLine).join(' · ')}` : 'none yet'}</span></button>
+    {open && <div className="scx-dl"><span className="muted">download every signal with all its details (CSV):</span>
+      {[[1, 'today + yesterday'], [7, '7 days'], [30, '30 days']].map(([n, l]) => <a key={n} className="btn ghost small" href={api.scalpExportUrl({ days: n })} download>{l}</a>)}</div>}
     {open && (rows.length ? <div className="scx-ps"><table className="ftab scx-wide">
-      <thead><tr>{[['Session'], ['Date'], ['Signals', 1], ['Losses', 1], ['Pts', 1], ['Fees', 1], ['Net', 1], ['Ended']].map(([h, n]) =>
+      <thead><tr>{[['Session'], ['Date'], ['Signals', 1], ['Losses', 1], ['Pts', 1], ['Fees', 1], ['Net', 1], ['Ended'], ['CSV']].map(([h, n]) =>
         <th key={h} className={n ? 'n' : ''} title={`${h} · drag the corner to widen`}><div className="scx-rs">{h}</div></th>)}</tr></thead>
       <tbody>{rows.map((s, i) => <tr key={s.id ?? i}><td>s{s.number ?? s.id} · {s.started_label || clockOf(s.started, false)}–{s.ends_label || clockOf(s.ends, false)} <Mode m={s.mode} /></td>
         <td>{s.date_label || (toUnix(s.started) ? new Date(toUnix(s.started) * 1000).toLocaleDateString('en-GB', { timeZone: 'Asia/Kolkata', day: 'numeric', month: 'short' }) : '—')}</td>
         <td className="n">{s.signals ?? 0}</td><td className="n">{s.losses ?? 0}</td><td className={`n ${tone(s.points_level)}`} title={String(s.points_level ?? '')}>{sg(s.points_level)}</td>
-        <td className="n down" title={String(s.fees ?? '')}>{neg(s.fees)}</td><td className={`n ${tone(s.net)}`} title={String(s.net ?? '')}><b>{sg(s.net)}</b></td><td>{s.reason_end_label || s.reason_end || '—'}</td></tr>)}</tbody></table></div>
+        <td className="n down" title={String(s.fees ?? '')}>{neg(s.fees)}</td><td className={`n ${tone(s.net)}`} title={String(s.net ?? '')}><b>{sg(s.net)}</b></td><td>{s.reason_end_label || s.reason_end || '—'}</td>
+        <td>{s.id != null ? <a className="scx-csv" href={api.scalpExportUrl({ session: s.id })} download title="this session's signals with all their details">⤓ CSV</a> : '—'}</td></tr>)}</tbody></table></div>
       : <p className="muted small rempty">No closed sessions yet.</p>)}
   </div>;
 }

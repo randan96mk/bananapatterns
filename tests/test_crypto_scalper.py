@@ -688,3 +688,39 @@ def test_print_payload_for_the_frontend_fixture(api, monkeypatch, capsys):
     body = api.get("/api/crypto/scalp").json()
     print(json.dumps(body, indent=1, ensure_ascii=False))
     assert body["live"]
+
+
+# --- the CSV download ---------------------------------------------------------------------------------------------------------
+
+def test_export_csv_one_row_per_signal_with_every_field():
+    import csv
+    import io
+    from backend.crypto import scalp_export as sx
+    from backend.crypto import scalper as sc
+    with get_db() as conn:
+        conn.execute("INSERT INTO crypto_scalp_sessions (id, symbol, started, ends, mode, signals, losses) VALUES (7, 'BTCUSD', ?, ?, 'paper', 1, 1)",
+                     (T0, T0 + 3600))
+        conn.execute("INSERT INTO crypto_scalp_signals (id, session_id, symbol, mode, side, t_signal, entry_seen, entry_level, entry_at, qty_total, qty_a, qty_b, "
+                     "dist, sl, target, phase, gate_json, a_exit_at, a_exit_seen, a_exit_level, a_reason, a_pts, b_exit_at, b_exit_seen, b_exit_level, b_reason, "
+                     "b_pts, pts_total, fees, net, r, is_loss, closed_at, events_json) VALUES (3, 7, 'BTCUSD', 'paper', 'short', ?, 60001, 60000, ?, 2, 1, 1, 70, "
+                     "60070, 59895, 'closed', ?, ?, 60072, 60070, 'stop', -70, ?, 60072, 60070, 'stop', -70, -140, 120, -260, -1.0, 1, ?, ?)",
+                     (T0 + 60, T0 + 61, json.dumps({"trigger": "A", "ema9": 60010.5, "rsi7": 38}), T0 + 200, T0 + 200, T0 + 200,
+                      json.dumps([{"t": T0 + 61, "text": "entry SHORT 60,000"}, {"t": T0 + 200, "text": "Lot A stop 60,070"}])))
+    text, name = sx.csv_text(session_id=7)
+    rows = list(csv.DictReader(io.StringIO(text)))
+    assert name == "btc_scalp_session_7.csv" and len(rows) == 1
+    r = rows[0]
+    assert (r["side"], r["entry_level"], r["entry_slip"], r["sl_initial"], r["a_reason"], r["net"], r["gate_trigger"], r["gate_rsi7"]) == \
+        ("short", "60000.0", "-1.0", "60070.0", "stop", "-260.0", "A", "38")
+    assert "entry SHORT 60,000" in r["timeline"] and r["entry_time"].startswith("20")
+    text2, name2 = sx.csv_text(days=3650, now=T0 + 1000)
+    assert len(list(csv.DictReader(io.StringIO(text2)))) == 1 and name2.startswith("btc_scalp_3650d_")
+    assert sc.load_signal(3)["net"] == -260                                    # read only: nothing changed
+
+
+def test_export_route_is_a_csv_download():
+    from fastapi.testclient import TestClient
+    from backend.main import app
+    r = TestClient(app).get("/api/crypto/scalp/export.csv?days=1")
+    assert r.status_code == 200 and r.headers["content-type"].startswith("text/csv") and "attachment" in r.headers["content-disposition"]
+    assert r.text.splitlines()[0].startswith("id,session_id,session_started")

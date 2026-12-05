@@ -1146,3 +1146,5 @@ body.btc-full-open { overflow: hidden; }
 .rd .ftab.scx-wide tr.tot td.ell { white-space: normal; }
 .rd .ftab.scx-wide td { white-space: normal; }
 .rd .ftab.scx-wide td.n { white-space: nowrap; }
+.rd .scx-dl { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; padding: 8px 12px; border-top: 1px solid var(--border); font-size: 12px; }
+.rd .scx-csv { font-size: 12px; white-space: nowrap; }
