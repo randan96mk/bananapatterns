@@ -53,7 +53,8 @@ class AppState:
         self.tips_kite = None                 # ⚡ backend.tips.kite_orders.Syncer, set at startup
         self.market = None                    # 📈 backend.market.reads.MarketService, set at startup
         self.crypto = None                    # ₿ backend.crypto.feed.CryptoService, set at startup (alerts only)
-        self.scalper = None                   # ₿ backend.crypto.scalper.ScalperService, set at startup (PAPER only)
+        self.scalper = None                   # ₿ v1's ScalperService: no longer started (legacy 1m records stay readable)
+        self.scalper2 = None                  # ₿ backend.crypto.scalp2.Scalp2Service, set at startup (PAPER only)
         self.tips_stream = None               # 📡 backend.tips.stream.Stream, only while tips.quote_stream is on
         self.tips_stream_ok = False           # 📡 this process runs the Tips threads (set at startup)
 
@@ -2758,6 +2759,119 @@ def crypto_scalp_flat():
     return {**r, "scalp": crypto_scalp_view()}
 
 
+# --- ₿ scalper v2: two paper accounts (PAPER only: no key is read, nothing reaches Delta's private API) -----------------
+
+def _scalp2_account(a) -> str:
+    from backend.crypto import scalp2_config as s2c
+    a = str(a or "").upper()
+    if a not in s2c.ACCOUNTS:
+        raise HTTPException(422, f"account must be one of {list(s2c.ACCOUNTS)}")
+    return a
+
+
+def crypto_scalp2_view():
+    from backend.crypto import scalp2_view as s2v
+    return s2v.payload(S().config, getattr(S(), "scalper2", None))
+
+
+@router.get("/crypto/scalp2")
+def crypto_scalp2():
+    """₿ Scalper v2: both accounts (switch, timeframe, effective settings, config hash, equity, today's limits, the live
+    trade, the last 50 trades and skips, health), USD/INR, the contract size and tick (also the stream topic
+    "crypto_scalp2")."""
+    return crypto_scalp2_view()
+
+
+@router.get("/crypto/scalp2/report")
+def crypto_scalp2_report(account: str = "A", period: str = "7d"):
+    from backend.crypto import scalp2_report as s2r
+    try:
+        return s2r.report(_scalp2_account(account), period)
+    except ValueError as exc:
+        raise HTTPException(422, str(exc))
+
+
+@router.get("/crypto/scalp2/compare")
+def crypto_scalp2_compare(period: str = "7d"):
+    from backend.crypto import scalp2_report as s2r
+    try:
+        return s2r.compare(period, symbol=S().config.crypto.symbol)
+    except ValueError as exc:
+        raise HTTPException(422, str(exc))
+
+
+@router.get("/crypto/scalp2/candles")
+def crypto_scalp2_candles(account: str = "A", n: int = Query(200, ge=10, le=1000), id: Optional[int] = None):
+    from backend.crypto import scalp2_view as s2v
+    return s2v.candles(S().config, _scalp2_account(account), n, id)
+
+
+@router.put("/crypto/scalp2/settings")
+def crypto_scalp2_settings(body: dict):
+    """₿ {account, values} (validated; unknown keys 422; a null value removes an override) or {account, reset: true} (back
+    to the defaults). Applies from the next signal; a timeframe change waits until the account has nothing open."""
+    from backend.crypto import scalp2 as s2
+    from backend.crypto import scalp2_config as s2c
+    a = _scalp2_account(body.get("account"))
+    values = body.get("values") or {}
+    if not isinstance(values, dict):
+        raise HTTPException(422, "values must be an object")
+    reset = bool(body.get("reset"))
+    before = s2c.effective(a)
+    try:
+        after = s2c.merged({**({} if reset else s2c.account_row(a)["overrides"]), **{k: v for k, v in values.items() if v is not None}}, a)
+        if after["timeframe"] != before["timeframe"] and s2.DbStore(a).open_trade() is not None:
+            raise HTTPException(422, "close the open trade (or let it finish) before changing the timeframe")
+        after = s2c.save_overrides(a, values, reset=reset)
+    except KeyError as exc:
+        raise HTTPException(422, str(exc.args[0]))
+    except ValueError as exc:
+        raise HTTPException(422, str(exc))
+    what = [f"{k}: {before.get(k)} → {after.get(k)}" for k in after if before.get(k) != after.get(k)]
+    if what:
+        logger.info("₿ scalp2 account %s settings: %s · config #%s", a, "; ".join(what), s2c.config_hash(after))
+    if getattr(S(), "scalper2", None) is not None:
+        S().scalper2.poke()
+    return crypto_scalp2_view()
+
+
+@router.put("/crypto/scalp2/account")
+def crypto_scalp2_switch(body: dict):
+    """₿ {account, enabled}: an account's switch (off: no new entries; the open trade runs to its exit)."""
+    from backend.crypto import scalp2_config as s2c
+    a = _scalp2_account(body.get("account"))
+    on = _truthy(body.get("enabled"))
+    svc = getattr(S(), "scalper2", None)
+    if svc is not None:
+        svc.set_enabled(a, on)
+    else:
+        s2c.set_enabled(a, on)
+    return crypto_scalp2_view()
+
+
+@router.post("/crypto/scalp2/flat")
+def crypto_scalp2_flat(body: dict):
+    """₿ {account}: the owner's close: a resting order is cancelled, an open position closes at market (reason owner)."""
+    from backend.crypto import scalp2 as s2
+    from backend.crypto import scalper as sc
+    a = _scalp2_account(body.get("account"))
+    svc = getattr(S(), "scalper2", None)
+    if svc is not None:
+        r = svc.flat(a)
+    else:
+        t = sc.last_tick(S().config.crypto.symbol)
+        r = s2.Book(a, s2.DbStore(a), S().config.crypto.symbol).flat(__import__("time").time(), t["ltp"] if t else None)
+    return {**r, "scalp2": crypto_scalp2_view()}
+
+
+@router.get("/crypto/scalp2/export.csv")
+def crypto_scalp2_export(account: Optional[str] = None, days: int = Query(7, ge=1, le=3650)):
+    """₿ Every v2 trade field as CSV (one row per trade, cancelled orders included): ?account=A|B (both when empty)&days=N."""
+    from backend.crypto import scalp2_view as s2v
+    text, name = s2v.csv_text(_scalp2_account(account) if account else None, days)
+    return PlainTextResponse(text, media_type="text/csv; charset=utf-8", headers={"Content-Disposition": f'attachment; filename="{name}"'})
+
+
 # --- 📡 one live connection: the page subscribes to topics; each is sent when it changes ---------------------
 
 def _stream_topics() -> dict:
@@ -2777,6 +2891,8 @@ def _stream_topics() -> dict:
         "home_tips": (home_tips_view, lambda d: 5 if (d or {}).get("live") else 30),
         "today_pnl": (today_pnl_view, lambda d: 5 if (d or {}).get("open") else 60),
         "crypto": (crypto_summary, lambda d: 10 if (d or {}).get("enabled") else 60),
+        "crypto_scalp2": (crypto_scalp2_view, lambda d: 2 if any(a.get("live") or (a.get("health") or {}).get("state") == "running"
+                                                                for a in (d or {}).get("accounts") or []) else 30),
         "crypto_scalp": (crypto_scalp_view, lambda d: 2 if (d or {}).get("live") or ((d or {}).get("health") or {}).get("state") == "running" else 30),
         "ai": (ai_summary, lambda d: 5 if ((d or {}).get("models") or {}).get("pull", {}).get("running") or ((d or {}).get("queue") or {}).get("job") else 60),
     }

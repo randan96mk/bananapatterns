@@ -6,6 +6,7 @@ import { useIsPhone } from '../useMedia';
 import { ampm } from '../timefmt';
 import { Head, Chip, Panel, FixedTable, Cards, Card, Seg, Switch, Tag, AiTag } from './ui2';
 import ScalperPage from './ScalperPage';
+import ScalperLegacy from './ScalperLegacy';
 
 // ₿ BTC pivot patterns · ALERTS ONLY (nothing here places, sizes or books an order). Delta Exchange candles (public,
 // no key), the previous day's pivot levels, 16 candle patterns at S1–S3 / R1–R3, a Telegram line with a chart
@@ -823,16 +824,17 @@ function SweepPage({ tabs }) {
   </div>;
 }
 
-// The BTC page: two sub-tabs. "1-min scalper" (default) and "levels & sweeps" (the pivot / sweep page above, unchanged).
-// #/strategies/crypto/scalper · #/strategies/crypto/sweeps; a detection id in the hash (the alert's chart button) opens the sweeps.
-const SUBS = [['scalper', '1-min scalper'], ['sweeps', 'levels & sweeps', 'old view']];
+// The BTC page: three sub-tabs. "scalper" (default: the v2 paper accounts), "levels & sweeps" (the pivot / sweep page above,
+// unchanged) and "legacy 1m" (the v1 1-minute scalper's records, read-only).
+// #/strategies/crypto/scalper · …/sweeps · …/legacy; a detection id in the hash (the alert's chart button) opens the sweeps.
+const SUBS = [['scalper', 'scalper', 'paper accounts'], ['sweeps', 'levels & sweeps', 'old view'], ['legacy', 'legacy 1m', 'read-only']];
 const subFromHash = () => {
   const p = window.location.hash.replace(/^#\/?/, '').split('/');
   if (p[1] !== 'crypto') return null;
   return /^\d+$/.test(p[2] || '') ? 'sweeps' : SUBS.some(([k]) => k === p[2]) ? p[2] : null;
 };
 export default function CryptoPage() {
-  const [sub, setSub] = useState(() => { const h = subFromHash(); if (h) return h; try { return localStorage.getItem('bp.btc.sub') === 'sweeps' ? 'sweeps' : 'scalper'; } catch { return 'scalper'; } });
+  const [sub, setSub] = useState(() => { const h = subFromHash(); if (h) return h; try { const v = localStorage.getItem('bp.btc.sub'); return SUBS.some(([k]) => k === v) ? v : 'scalper'; } catch { return 'scalper'; } });
   useEffect(() => {
     const on = () => { const h = subFromHash(); if (h) setSub(h); };
     window.addEventListener('hashchange', on); window.addEventListener('popstate', on);
@@ -846,5 +848,5 @@ export default function CryptoPage() {
   };
   const tabs = <div className="subtabs scx-tabs" role="tablist">{SUBS.map(([k, l, m]) => <button key={k} type="button" role="tab" aria-selected={sub === k}
     className={sub === k ? 'on' : ''} onClick={() => pick(k)}>{l}{m && <span className="m">{m}</span>}</button>)}</div>;
-  return sub === 'sweeps' ? <SweepPage tabs={tabs} /> : <ScalperPage tabs={tabs} />;
+  return sub === 'sweeps' ? <SweepPage tabs={tabs} /> : sub === 'legacy' ? <ScalperLegacy tabs={tabs} /> : <ScalperPage tabs={tabs} />;
 }

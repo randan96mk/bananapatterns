@@ -2878,6 +2878,66 @@ carries each signal's forecast paths with their chart times.
 **Forecast now** (chart header toggle, off by default, remembered; 30 | 60 min): the same per-candle read asks the worker for 30 and 60 minutes in one call and keeps it in memory; the chart draws it as a live cone from the last closed candle (no entry / stop / 1R) with the next pivot above / below, shadow, never an alert; a selected detection's cone takes over.
 API: `GET /api/crypto/forecast_now?horizon=30|60` (cache only, the worker is never called from a request; `stale` after 2 candles, `worker: down`, `empty`); also `forecast_now` (30 min) in `GET /api/crypto`.
 
+## ₿ BTC scalper v2 · two paper accounts · PAPER only
+
+**Strategies › ₿ BTC › scalper** runs two PAPER accounts side by side on the same live feed (BTCUSD perpetual, Delta
+Exchange India), each with its own timeframe, settings, book, daily limits and logs: account **A** (5m) and **B** (15m).
+Both ship **off** (`crypto_scalp_accounts.enabled` 0): deploying changes nothing until the owner switches an account on.
+No key is read and nothing reaches Delta's private API. Code: `backend/crypto/scalp2.py` (the Book state machine, the
+service, Telegram), `scalp2_config.py` (every default, the per-timeframe table, validation, the config hash),
+`scalp2_candles.py`, `scalp2_costs.py`, `scalp2_report.py` (report, compare, the pure replay), `scalp2_view.py`. v1's
+1-minute scalper (below) is no longer started; its tables stay readable as "legacy 1m" and its functions are reused.
+
+**Today's rules (kept, logged at startup).** SHORT: EMA9 < EMA21 · close < VWAP · 25 ≤ RSI7 ≤ 55 · trigger A EMA9
+rejection (H ≥ EMA9 − 0.15·ATR14, C < EMA9, C < O; first) else B 5-bar breakdown (C < LO5). LONG mirrored (45–75, EMA9
+bounce, 5-bar breakout). ATR14 / RSI7 Wilder, HI5 / LO5 = the 5 candles before the latest, SWING3 = the last 3.
+
+**One timeframe drives everything** (1m 3m 5m 15m 30m 1h 2h 4h 1d): its candles are built from the stored 1m candles,
+aligned to UTC; signals only on CLOSED candles (decided from a fetch made ≥ 2 s after the close); every indicator and
+lookback in candles of the timeframe; every time limit in candles, per-timeframe defaults (overridable):
+
+| tf | 1m | 3m | 5m | 15m | 30m | 1h | 2h | 4h | 1d |
+|---|---|---|---|---|---|---|---|---|---|
+| limit_valid_bars | 2 | 2 | 2 | 2 | 2 | 2 | 1 | 1 | 1 |
+| max_hold_bars | 60 | 40 | 36 | 24 | 16 | 12 | 12 | 12 | 10 |
+| cooldown_bars | 3 | 2 | 2 | 1 | 1 | 1 | 1 | 1 | 1 |
+| vwap_anchor | day | day | day | day | day | day | week | week | week |
+
+**Orders and exits.** Entry = a LIMIT at the signal candle's close (maker), valid `limit_valid_bars`, never chased (paper:
+filled when a later trade crosses it; `entry_order` market = the next trade, taker). Stop `atr` = 1.5 × ATR14 (or `today`:
+min(swing3 ± buffer, ATR14) clamped, buffer / clamps as ATR multiples or points); every price rounded to Delta's tick in
+the safe direction. Breakeven at +1.2R (ticks) → entry ± `breakeven_offset_pct` (default = the round-trip cost %), once.
+`single_with_runner`: 50 % at 1.5R with a resting limit (maker), the rest trails 2 × ATR14 from the best CLOSE (after the
+partial, on each closed candle, only in favour); everything out at `max_hold_bars` (market). Exit reasons: stop ·
+breakeven · partial · runner_trail · max_hold · owner. `two_lots` = v1's phase 1 / phase 2.
+
+**Costs** (per fill): fee = value × fee % (maker 0.02 % for resting limits, taker 0.05 % for market / stop) + 18 % GST on
+the fee; slippage 0.01 % on market / stop fills (a stop fills at the worse of its level and the next trade); Delta
+funding every 8 h (00:00 / 08:00 / 16:00 UTC, the rate from `crypto_ticks.funding`; longs pay a positive rate). Cost check:
+expected cost % (entry fee + exit taker fee + GST + slippage + expected funding when max_hold spans a funding time) ÷
+`max_cost_r` 0.15 = min 1R %; a signal whose 1R % is below it is skipped (the stop is never widened). R before costs is
+measured at the order / stop prices; slippage sits in the costs.
+
+**Size and limits.** `fixed_qty` 1,000 contracts (= 1 BTC; contract size and tick from `GET /v2/products/BTCUSD`, fallback
+0.001 / 0.5 logged) or `risk` (₹ risk ÷ 1R); value capped at 3 × equity (₹20,00,000 paper per account, USD/INR 85); one
+position per account; 6 trades and −3R (realised, after costs) per UTC day; margin check (isolated margin = value / 3,
+liquidation ≥ 1R beyond the stop) else skip `margin`. Data safety: a candle with a missing 1m candle never signals (skip
+`data_gap`); after a feed gap the history is paged again before trading; exchange time from the ticker's `timestamp`.
+Gate diagnostics: a candle that met the trend gate or a trigger but failed logs `gate:<trend|vwap|rsi|trigger>`.
+
+**Settings** are validated at startup and on save (unknown timeframe, target_r ≤ breakeven_trigger_r, partial_pct ∉ (0,100],
+max_cost_r ≤ 0, qty / risk ≤ 0 → rejected with the reason); `config_hash` (short sha1 of the effective settings) is
+stored on every trade and skip; open trades keep the settings they started with; a timeframe change waits until the account
+has nothing open. **Telegram** (`crypto.scalp_telegram`, per account `alerts`: all · signal · day · off), prefixed `₿ 5m` /
+`₿ 15m`. **Report** per account and period (1d / 7d / all) with splits by side and trigger; **compare** A vs B vs "old
+settings" (v1's engine as v2 settings, replayed over the stored 1m candles of the last 7 days).
+
+**API.** `GET /api/crypto/scalp2` (stream topic `crypto_scalp2`), `GET /api/crypto/scalp2/report?account=A&period=7d`,
+`GET /api/crypto/scalp2/compare?period=7d`, `GET /api/crypto/scalp2/candles?account=A&n=200[&id=]`,
+`PUT /api/crypto/scalp2/settings {account, values | reset}`, `PUT /api/crypto/scalp2/account {account, enabled}`,
+`POST /api/crypto/scalp2/flat {account}`, `GET /api/crypto/scalp2/export.csv?account=&days=`. Tables (never deleted):
+`crypto_scalp_accounts`, `crypto_scalp_trades`, `crypto_scalp_skips`. Tests: `tests/test_crypto_scalp2.py`.
+
 ## ₿ 1-minute scalper · PAPER only
 
 **Strategies › ₿ BTC › 1-min scalper** (the default sub-tab; "levels & sweeps" holds the pivot strategy above) runs the
