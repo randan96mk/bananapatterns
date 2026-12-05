@@ -1,0 +1,45 @@
+{
+ "period": "7d",
+ "rows": [
+  {
+   "key": "A",
+   "label": "5m",
+   "trades": 23,
+   "avg_r_pct": 0.74,
+   "win_rate_after": 48,
+   "avg_r_before": 0.43,
+   "avg_cost_r": 0.13,
+   "avg_r_after": 0.3,
+   "total_r_after": 6.9,
+   "max_dd_r": -3.4,
+   "net_inr": 192960
+  },
+  {
+   "key": "B",
+   "label": "15m",
+   "trades": 9,
+   "avg_r_pct": 1.12,
+   "win_rate_after": 56,
+   "avg_r_before": 0.52,
+   "avg_cost_r": 0.08,
+   "avg_r_after": 0.44,
+   "total_r_after": 4.0,
+   "max_dd_r": -1.8,
+   "net_inr": 169320
+  },
+  {
+   "key": "old",
+   "label": "old settings",
+   "note": "replay · 1m",
+   "trades": 41,
+   "avg_r_pct": 0.31,
+   "win_rate_after": 39,
+   "avg_r_before": 0.22,
+   "avg_cost_r": 0.3,
+   "avg_r_after": -0.08,
+   "total_r_after": -3.3,
+   "max_dd_r": -7.9,
+   "net_inr": -38710
+  }
+ ]
+}

@@ -88,13 +88,13 @@ async def lifespan(app: FastAPI):
             state.crypto.start()
     except Exception:
         logger.exception("Crypto feed start failed")
-    try:                                  # ₿ the 1-minute scalper: its own thread, idle until crypto.scalper (PAPER only)
-        from backend.crypto import scalper as crypto_scalper
-        state.scalper = crypto_scalper.ScalperService(state)
+    try:                                  # ₿ scalper v2: one thread for both paper accounts, idle until one is switched on (PAPER only);
+        from backend.crypto import scalp2 as crypto_scalp2   # v1's 1-minute ScalperService is no longer started (its records stay readable)
+        state.scalper2 = crypto_scalp2.Scalp2Service(state)
         if os.getenv("BP_NO_CRYPTO") != "1":
-            state.scalper.start()
+            state.scalper2.start()
     except Exception:
-        logger.exception("Crypto scalper start failed")
+        logger.exception("Crypto scalper v2 start failed")
     if os.getenv("BP_NO_SCHEDULER") != "1":
         state.scheduler.start()           # evening job, reminders, login links, intraday heads-up, weekly refresh
         try:                              # 🤖 a deploy at night: the skipped night jobs are queued again
@@ -136,6 +136,8 @@ async def lifespan(app: FastAPI):
         state.crypto.stop()
     if getattr(state, "scalper", None) is not None:
         state.scalper.stop()
+    if getattr(state, "scalper2", None) is not None:
+        state.scalper2.stop()
     if tips_reader.READER is not None:
         tips_reader.READER.stop()
     logger.info("Banana Patterns backend stopped")
