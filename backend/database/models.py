@@ -372,8 +372,8 @@ CREATE TABLE IF NOT EXISTS futures_equity (account TEXT NOT NULL, day TEXT NOT N
                                            nifty REAL, PRIMARY KEY (account, day));
 
 -- 🧩 The NIFTY options book (backend/options): the weekly contracts per day (history kept: the latest as_of wins), the
--- option-chain snapshots (9:30, every 5 min in the bias window, every minute while a spread is open, 15:30), one row
--- per trading day, the closed spreads, the book state, the equity per day. Nothing here is ever deleted.
+-- option-chain snapshots (9:30, every 5 min in the bias window, every minute while a position is open, 15:30), one row
+-- per trading day, the closed trades, the book state, the equity per day. Nothing here is ever deleted.
 CREATE TABLE IF NOT EXISTS options_contracts (
     as_of TEXT NOT NULL, expiry TEXT NOT NULL, strike REAL NOT NULL, type TEXT NOT NULL, token INTEGER NOT NULL,
     tradingsymbol TEXT NOT NULL, lot_size INTEGER NOT NULL, PRIMARY KEY (as_of, tradingsymbol));

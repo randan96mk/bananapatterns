@@ -8,7 +8,7 @@
   filled SYM / unfilled SYM / yes   💰 Real fill confirmation: filled confirms a booked BUY (its stop is then watched
                                  and may send an EXIT); unfilled asks first and removes it from tracking on `yes`
                                  within 10 min (nothing is ever sent by either)
-  opt / opt close / opt hold   the options book: today's status and the open spread; close the spread now; no new
+  opt / opt close / opt hold   the options book: today's status and the open position; close it now; no new
                                entries today
   ai / ai stop / ai start      🤖 the local AI: one status line; the full stop (unload, empty the queue); clear it
   sugg / accept N / yes N / dismiss N [wrong|knew|later] / why N   🤖 suggestions: the open list; accept #N (exit and
@@ -304,8 +304,8 @@ class BotCommands:
                 "nothing was sent")
 
     def options(self, command: str) -> str:
-        """opt: today's status and the open spread · opt close: close the open spread now (the result) · opt hold: no
-        new entries today (an open spread keeps its exits). Paper only, like the book."""
+        """opt: today's status and the open position · opt close: close it now (the result) · opt hold: no
+        new entries today (an open position keeps its exits). Paper only, like the book."""
         from backend.options import book
         cfg, now = self.state.config, self.clock()
         if command == "/optclose":
@@ -316,7 +316,7 @@ class BotCommands:
             return msg.options_exit("closed by you", res["trade"])
         if command == "/opthold":
             book.hold_today(cfg, now, "hold today (Telegram)")
-            return "⏸ No new options entries today; an open spread keeps its exits.\n" + msg.options_status(book.summary(cfg, now))
+            return "⏸ No new options entries today; an open position keeps its exits.\n" + msg.options_status(book.summary(cfg, now))
         return msg.options_status(book.summary(cfg, now))
 
     def ai(self, command: str) -> str:

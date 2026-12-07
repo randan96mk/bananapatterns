@@ -1,7 +1,7 @@
 """The NIFTY option chain for the book: one Kite quote call for +-12 strikes of the near expiry (last price, bid / ask
 from the depth, OI), IV and delta per strike (Black-Scholes off the mid), snapshots in `options_chain_snap` (never
 deleted), the walls, the PCR, the OI change against the 9:30 snapshot (else the previous close's), the 0-3 confirmation
-score with its one-line reading, and the strike selection (sold leg + hedge) of the plan."""
+score with its one-line reading. The book buys the ATM strike (`grid`), so there is no strike selection here."""
 
 import math
 from datetime import time
@@ -9,7 +9,7 @@ from typing import Optional
 
 from backend.database.models import get_db, now_ist
 from backend.options import greeks
-from backend.options.bias import BEARISH, BULLISH
+from backend.options.bias import BULLISH
 from backend.options.instruments import STRIKE_STEP
 
 STRIKES_EACH_SIDE = 12          # the quote call: +-12 strikes = 48 symbols (<= 500 a call)
@@ -18,12 +18,7 @@ OI_CHG_PCT = 2.0                # the OI change over strikes within +-2% of spot
 WALL_NEAR_PCT = 1.5             # the wall rule applies when the wall is within 1.5% of spot
 WALL_CLEAR_PCT = 0.5            # +1 when spot is >= 0.5% past the wall on its side
 CROWDED_HI, CROWDED_LO = 1.5, 0.6
-HEDGE_MIN_PREMIUM = 2.0         # a hedge under Rs 2: 200 points instead
-HEDGE_FALLBACK = 200
-MAX_DELTA_NEARER = 0.35         # stepping nearer for the Rs 20 floor stops at |delta| 0.35
 INDEX_KEY, VIX_KEY = "NSE:NIFTY 50", "NSE:INDIA VIX"
-
-SOLD_TYPE = {BULLISH: "PE", BEARISH: "CE"}
 
 
 def grid(x: float, step: float = STRIKE_STEP, how: str = "nearest") -> float:
@@ -207,46 +202,6 @@ def score(bias: str, rows: list[dict], spot: float, base_rows: Optional[list[dic
     return {"score": s, "walls": w, "pcr": ratio, "oi_chg": chg, "crowded": crowded, "parts": parts, "line": line}
 
 
-# --- strike selection ---------------------------------------------------------------------------------------
-
-def _row(rows: list[dict], strike: float, kind: str) -> Optional[dict]:
+def row(rows: list[dict], strike: float, kind: str) -> Optional[dict]:
+    """The quoted row of one strike and type (None when it was not quoted)."""
     return next((r for r in rows if r["strike"] == strike and r["type"] == kind), None)
-
-
-def select_strikes(bias: str, rows: list[dict], spot: float, w: dict, otm_pct: float, max_delta: float, min_premium: float,
-                   hedge_points: int) -> dict:
-    """The sold leg = the farther of (otm_pct OTM on the grid) and (the first strike with |delta| <= max_delta), pulled
-    to the wall when it is within 1.5% (at or below the put wall for bullish, at or above the call wall for bearish);
-    premium >= min_premium else one strike nearer at a time while |delta| <= 0.35. The hedge = sold -/+ hedge_points
-    (200 when its premium is under Rs 2). Returns {ok, sold, hedge, credit, why} (why = the reason when not ok)."""
-    kind = SOLD_TYPE[bias]
-    sign = -1 if kind == "PE" else 1                     # away from spot
-    side = [r for r in rows if r["type"] == kind and (r["strike"] < spot if kind == "PE" else r["strike"] > spot)]
-    side.sort(key=lambda r: -r["strike"] if kind == "PE" else r["strike"])     # nearest first
-    if not side:
-        return {"ok": False, "why": "no quoted strikes on the sold side"}
-    otm = grid(spot * (1 - otm_pct / 100), how="down") if kind == "PE" else grid(spot * (1 + otm_pct / 100), how="up")
-    by_delta = next((r["strike"] for r in side if r["delta"] is not None and abs(r["delta"]) <= max_delta), None)
-    sold = otm if by_delta is None else (min(otm, by_delta) if kind == "PE" else max(otm, by_delta))
-    wall = w.get("support") if kind == "PE" else w.get("resistance")
-    if wall is not None and abs(wall / spot - 1) * 100 <= WALL_NEAR_PCT:
-        sold = min(sold, wall) if kind == "PE" else max(sold, wall)
-    r = _row(rows, sold, kind)
-    while r is None or (r["mid"] or 0) < min_premium:
-        nearer = sold - sign * STRIKE_STEP
-        rn = _row(rows, nearer, kind)
-        if r is None and rn is None:
-            return {"ok": False, "why": f"strike {sold:,.0f} {kind} not quoted"}
-        if rn is None or (rn["delta"] is not None and abs(rn["delta"]) > MAX_DELTA_NEARER) or (kind == "PE" and nearer >= spot) or (kind == "CE" and nearer <= spot):
-            return {"ok": False, "why": f"sold premium under Rs {min_premium:.0f} at {sold:,.0f} {kind} and the next strike is past delta {MAX_DELTA_NEARER}"}
-        sold, r = nearer, rn
-    hedge_k = sold + sign * hedge_points
-    h = _row(rows, hedge_k, kind)
-    if h is not None and (h["mid"] or 0) < HEDGE_MIN_PREMIUM:
-        alt = _row(rows, sold + sign * HEDGE_FALLBACK, kind)
-        if alt is not None:
-            hedge_k, h = sold + sign * HEDGE_FALLBACK, alt
-    if h is None:
-        return {"ok": False, "why": f"hedge {hedge_k:,.0f} {kind} not quoted"}
-    return {"ok": True, "sold": r, "hedge": h, "credit": round((r["mid"] or 0) - (h["mid"] or 0), 2), "width": abs(hedge_k - sold),
-            "why": "", "otm_strike": otm, "delta_strike": by_delta, "wall": wall}

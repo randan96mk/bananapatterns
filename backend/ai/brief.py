@@ -76,7 +76,7 @@ def _real_facts(config: AppConfig, now: datetime) -> Optional[dict]:
 
 
 def _options_facts(config: AppConfig, now: datetime) -> Optional[dict]:
-    """The options book: the open spread, the last chain line (PCR, walls), VIX, an event day."""
+    """The options book: the open position, the last chain line (PCR, walls), VIX, an event day."""
     from backend.options import bias as bs
     from backend.options import book as obook
     if not obook.has_account():
@@ -90,10 +90,9 @@ def _options_facts(config: AppConfig, now: datetime) -> Optional[dict]:
     soon = [day_label(d) for d in ev if today <= d <= (now.date() + timedelta(days=3)).isoformat()]
     spread = None
     if o:
-        spread = "; ".join(f"{x['bias']} spread, sold {x['sold']['strike']:,.0f} {x['sold']['type']} at {x['sold']['entry']:.2f}, now {x['sold']['last']:.2f}, "
-                           f"stop {x['stop_premium']:.2f}" for x in obook.spreads_of(o))
-        if o.get("kind") == "afternoon":
-            spread = "afternoon pair: " + spread
+        b = o["bought"]
+        spread = (f"{o['bias']} option buy, bought {b['strike']:,.0f} {b['type']} at {b['entry']:.2f}, now {b['last']:.2f}, stop {o['stop_premium']:.2f}"
+                  + (f", hedge sold {o['hedge']['strike']:,.0f} {o['hedge']['type']}" if o.get("hedge") else ""))
     walls = chain.get("walls") or {}
     return {"open": spread, "chain_at": chain.get("at"), "pcr": chain.get("pcr"), "support": walls.get("support"),
             "resistance": walls.get("resistance"), "line": chain.get("line"), "vix": chain.get("vix") or last_day.get("vix") or _vix_close(),

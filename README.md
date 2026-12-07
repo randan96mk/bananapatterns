@@ -1231,23 +1231,31 @@ applies.
 ### 🧩 NIFTY options — book, page, alerts
 
 The options module (`backend/options/`, `frontend/src/components/OptionsPage.jsx` under Strategies › 🧩 Options, shortcut
-g+o): one **paper** book (`options.capital`, ₹3,00,000, deposits like the other books) that sells **one NIFTY weekly credit
-spread a day** (three trades at most with the re-entries and the afternoon pair: see "Options · more entries") on the
-opening-range bias, confirmed by the option chain, and is flat by 15:10. NIFTY weekly
-options only; no backtest (Kite keeps no history for expired options). The **Real switch exists but cannot be turned on**:
-"no webhook yet · stays off" (`PUT /api/options/settings {real: true}` and `PUT /api/config/options {real: true}` answer
-400 "not wired"; there is no sender and no token). Kite is used for quotes and 1-minute candles only; nothing reads broker
-positions, and a chain fetch for ±12 strikes is one quote call.
+g+o): one **paper** book (`options.capital`, ₹3,00,000, deposits like the other books) that **buys NIFTY weekly options
+on the opening-range bias** (a bullish bias buys the ATM CE, a bearish one the ATM PE; three trades a day at most),
+confirmed by the option chain, and is flat by 15:10. The **hedge switch** (`hedge`, default **off** = a plain buy) also
+sells the same type `hedge_points` (200) further out; the stops and the target then work on the pair's value (bought −
+sold). NIFTY weekly options only; no backtest (Kite keeps no history for expired options). The **Real switch exists but
+cannot be turned on**: "no webhook yet · stays off" (`PUT /api/options/settings {real: true}` and `PUT /api/config/options
+{real: true}` answer 400 "not wired"; there is no sender and no token). Kite is used for quotes and 1-minute candles only;
+nothing reads broker positions or places an order, and a chain fetch for ±12 strikes is one quote call.
+
+The book sold credit spreads before (and an afternoon call + put pair). That code, its switches and settings
+(`max_delta`, `min_premium`, `otm_pct`, `stop_pct_expiry`, `window_end`, `reentry_late`, `reentry_until`,
+`afternoon_*`, `margin_per_lot`) are gone; a saved config that still has them loads as before (unknown keys are
+ignored), and the exit keys whose meaning changed (`stop_pct`, `be_after_pct`, `target_pct`, `hedge_points`) are set
+to the new defaults once (`migrated.options_buy`). **Recorded data is never deleted**: the old spread rows in
+`options_trades` / `options_days` stay readable on the page (Recent days, trades) and in the API; Report as if lists
+them as skipped.
 
 **Contracts** (`instruments.py`): the NIFTY option rows of the NFO dump once a day (`options_contracts`, near and next
 weekly expiry, the lot size from the dump, never hard-coded); the nearest expiry is the day's; sessions to expiry are shown
-everywhere; expiry day is traded with the tighter stop.
+everywhere; expiry day is traded with the same stop.
 
-**Bias** (`bias.py`, 9:45–11:00 on 5-minute closes): opening range = the NIFTY 50 index 9:15–9:30 high / low (1-minute
-candles, token 256265); **BULLISH** when a 5-minute close is above the range high AND above VWAP AND at or over the previous
-day's high; **BEARISH** is the mirror (below the range low, below VWAP, at or under the previous low). VWAP comes from the
-near-month NIFTY futures' 1-minute candles (the index has no volume), labelled "VWAP (futures)". No break by `window_end`
-(11:00) → "no trade today".
+**Bias** (`bias.py`, on 5-minute closes from `window_start` 9:45 AM to the time exit 3:10 PM): opening range = the NIFTY
+50 index 9:15–9:30 high / low (1-minute candles, token 256265); **BULLISH** when a 5-minute close is above the range high
+AND above VWAP AND at or over the previous day's high; **BEARISH** is the mirror. VWAP comes from the near-month NIFTY
+futures' 1-minute candles (the index has no volume), labelled "VWAP (futures)". No bias by the time exit → "no trade today".
 
 **Chain score** (`chain.py`, 0–3 at the moment of the bias): (1) **walls**: the biggest put OI strike below spot =
 support, the biggest call OI strike above = resistance; +1 when a bullish bias has spot over the nearest call wall or
@@ -1255,179 +1263,117 @@ support, the biggest call OI strike above = resistance; +1 when a bullish bias h
 within ±2% of spot: +1 when put OI builds and call OI does not for a bullish bias (mirror); (3) **PCR** by OI over
 ±10 strikes: +1 over `pcr_bull` (1.1) for bullish / under `pcr_bear` (0.9) for bearish; PCR > 1.5 or < 0.6 is "crowded"
 and halves the size. Score 2–3 → full size; 1 → half (so no trade when only one lot was allowed); 0 → no trade ("bias
-found · chain disagrees"). The chain line (e.g. `support 24,800 · resistance 25,300 · put OI building · PCR 1.24 → 3/3`)
-is step 4 of "How the bias was found" and goes out with the alert. IV (put side vs call side) is displayed, not a rule.
-Delta / IV come from Black-Scholes on the mid (`greeks.py`, r = 6.5%, time = sessions / 252 with the intraday fraction).
+found · chain disagrees"). IV (put side vs call side) is displayed, not a rule. Delta / IV come from Black-Scholes on the
+mid (`greeks.py`, r = 6.5%, time = sessions / 252 with the intraday fraction).
 
-**Strikes**: the sold leg = the **farther** of (1% OTM on the 50-point grid) and (the first strike with |delta| ≤
-`max_delta` 0.30); for a bullish bias at or below the put wall when it is within 1.5% (mirror: at or above the call wall);
-the sold premium must be ≥ `min_premium` ₹20, else one strike nearer up to delta 0.35, else no trade. The hedge = sold ∓
-`hedge_points` (250); 200 when its premium is under ₹2. **Size**: 1 lot per `capital_per_lot` (₹1,50,000), `max_lots` 2;
-India VIX > `vix_half` (20) halves (1 lot at least).
+**Strike and size**: the bought strike = ATM (the nearest 50 to spot), CE on a bullish bias, PE on a bearish one; the
+hedge (when on) = the same type `hedge_points` further out of the money. Not quoted → no trade. **Size**: 1 lot per
+`capital_per_lot` (₹1,50,000), `max_lots` 2; India VIX > `vix_half` (20) halves (1 lot at least).
 
-**Exits** (checked every minute while open): the sold premium ≥ entry × (1 + `stop_pct`/100) (100% = 2×; `stop_pct_expiry`
-70% on expiry day), or — while `vwap_exit` is on — `vwap_stop_closes` (2) 5-minute closes in a row back through VWAP
-against the bias, or one close through it by at least `vwap_stop_margin_pts` (10 NIFTY points; 0 = off; closes 1 +
-margin 0 = the first close through, the old rule); once the sold premium has decayed `be_after_pct`
-(40%) the stop becomes **breakeven** (exit when the spread's value is back at the entry credit); **target** when the
-spread's value ≤ (1 − `target_pct`/100 = 40%) of the credit; **time exit** at `time_exit` (15:10); a **hard exit** at
-15:20 at the last known mids if the 15:10 one found no quote; the kill switch closes at once; **nothing is ever held
-overnight**. One re-entry a day, only when the bias flips before 11:00 (`max_trades_day` 2).
+**Exits** (checked every minute while open, on the premium — hedge on: the pair's value): the **premium stop** at
+−`stop_pct` (25%) from the entry; at +`be_after_pct` (25%) the stop moves **to cost**, then **trails** `trail_pts` (20)
+under the highest value seen ("trail stop"); the **target** at +`target_pct` (50%); the **time stop**: not up
+`time_stop_gain_pct` (10%) within `time_stop_min` (30) minutes → exit; while `vwap_exit` is on, `vwap_stop_closes` (2)
+5-minute closes in a row back through VWAP against the bias, or one close through it by `vwap_stop_margin_pts` (10 NIFTY
+points); the **time exit** at `time_exit` (15:10); a **hard exit** at 15:20 at the last known mids if the 15:10 one
+found no quote; the kill switch closes at once; **nothing is ever held overnight**. Expiry day uses the same stop.
 
-**Guards** (no new entry; an open spread keeps its exits): kill switch (`options.killed`), enable switch off, hold-today
-(the page's Hold button, `POST /api/options/hold`, Telegram `opt hold`), an **event day** (`options.event_days`, ISO dates,
-shown on the page), a gap at the open over `max_gap_pct` (1%) from the previous close, the **daily loss limit**
-(`daily_loss_pct` 1.5% of capital on realised + open loss), 2 trades done, outside the window, no Kite login ("no data ·
-Kite login missing", recorded and alerted once). Margin is an estimate, `margin_per_lot` (₹52,000) × lots; worst case =
-spread width × quantity − credit.
+**Entries**: any time from `window_start` until the time exit on the bias signal. After a premium / trail / time / VWAP
+stop the same bias once more (`reentry_same_bias`, once per bias a day, on a later 5-minute close back over the range and
+VWAP, the chain still ≥ 1); a flipped bias may re-enter too; every entry counts toward `max_trades_day` (3).
 
-**Paper fills and charges**: sell at the mid − ₹1, buy at the mid + ₹1 (never the last price); MTM every minute from the
+**Guards** (no new entry; an open position keeps its exits): kill switch (`options.killed`), enable switch off, hold-today
+(the page's Hold button, `POST /api/options/hold`, Telegram `opt hold`), an **event day** (`options.event_days`), a gap
+at the open over `max_gap_pct` (1%), the **daily loss limit** (`daily_loss_pct` 1.5% of capital on realised + open
+loss), 3 trades done, outside the window, no Kite login ("no data · Kite login missing", recorded and alerted once).
+**Risk**: the premium paid (lots × premium × lot size; hedge on: the net debit) is the worst case.
+
+**Paper fills and charges**: buy at the mid + ₹1, sell at the mid − ₹1 (never the last price); MTM every minute from the
 quotes' mids; per order brokerage ₹20, STT 0.1% of the premium on the sell side, exchange 0.0495%, SEBI ₹10 a crore, GST
-18% on brokerage + exchange, stamp 0.003% on the buy side (four orders a round trip).
+18% on brokerage + exchange, stamp 0.003% on the buy side (two orders a round trip, four with the hedge).
 
 | Table | Rows |
 |---|---|
 | `options_contracts` | the NIFTY weekly option rows per dump day (as_of, expiry, strike, type, token, tradingsymbol, lot_size) |
-| `options_chain_snap` | chain snapshots (ts, kind open / bias / live / close, expiry, strike, type, ltp, bid, ask, oi, iv, delta): 9:30, every 5 min 9:45–11:00, every minute while a spread is open (the legs ±3 strikes), 15:30 (the next day's OI baseline) |
-| `options_days` | one row a trading day: status, why, range, gap, previous day, VWAP, VIX, bias and time, score, chain line, strikes, credit, lots, result, P&L, charges, equity, the timeline |
-| `options_trades` | closed spreads (legs with fills, credit, cost, charges, net, why, breakeven armed at, spot in / out) |
-| `options_state` | the JSON book state (capital, cash, charges, deposits, today, the open spread, notes, the alerts) |
+| `options_chain_snap` | chain snapshots (ts, kind open / bias / live / close / view, expiry, strike, type, ltp, bid, ask, oi, iv, delta): 9:30, every 5 min in the bias window, every minute while a position is open (the legs ±3 strikes), 15:30 (the next day's OI baseline) |
+| `options_days` | one row a trading day: status, why, range, gap, previous day, VWAP, VIX, bias and time, score, chain line, strikes, entry, lots, result, P&L, charges, equity, the timeline |
+| `options_trades` | closed trades: buys (`strategy` "buy", `bought` / `hedge` legs with fills, `entry` / `exit` per unit, high, charges, net, why) and the old credit-spread rows (`sold` / `hedge` / `credit` / `cost`) |
+| `options_state` | the JSON book state (capital, cash, charges, deposits, today, the open position, notes, the alerts) |
 | `options_equity` | equity per day (gross before charges, NIFTY spot) |
 
 Nothing is deleted: a day summarised again rewrites its row.
 
 **Jobs**: one scheduler job, `options_tick`, every minute 9:15–15:40 on trading days while the book is active
-(`book.due`, like Real; on the ⏱ Next up list). The minute's steps (`book.steps`, pure): first tick → contracts; 9:30
-→ range, gap, previous-day levels, the 9:30 chain snapshot (OI baseline); 9:45–11:00 → the bias on each 5-minute close
-with a chain fetch and snapshot; every minute while open → MTM, the stops, the target, the live snapshot; 15:10 time exit;
-15:20 hard exit; 15:30 close snapshot; 15:35 day summary (→ `options_days`, `options_equity`). Health rows `opt_contracts`
-(the dump's age) and `opt_chain` (the last snapshot).
+(`book.due`). The minute's steps (`book.steps`, pure): first tick → contracts; 9:30 → range, gap, previous-day levels,
+the 9:30 chain snapshot (OI baseline); 9:45 AM–3:10 PM → the bias on each 5-minute close with a chain fetch and snapshot;
+every minute while open → MTM, the exits, the live snapshot; 15:10 time exit (and "no trade today" when no bias came);
+15:20 hard exit; 15:30 close snapshot; 15:35 day summary (→ `options_days`, `options_equity`). Health rows
+`opt_contracts` and `opt_chain`.
 
 **API**: `GET /api/options` (the summary: `{started, capital, cash, equity, net, return, mtm_today, realised_today,
-open_pnl, charges, switches: {paper, real, enabled, killed, real_allowed, real_note}, settings, today: {status, why,
-timeline, range, prev, gap_pct, vwap, vix, trades, realised, hold, no_data, size_note, closed, schedule}, guards: {kill,
-enabled, paper, hold, event_day, event_days, gap, daily_loss: {used, limit, hit}, window, trades, no_data, trading_day,
-vix}, margin: {per_lot, lots, est, worst_case, expiry, sessions_to_expiry, expiry_day, lot_size}, cards, open (the spread
-with its legs, value, pnl, stops, `near_stop`, footer), bias: {state, at, score, line, steps, checks, window}, chain:
-{strikes: [{strike, ce, pe}], walls, pcr, score, line, oi_chg, iv, baseline}, rules, days, trades, alerts, deposits, curve,
-contracts}`; opening the page starts the book), `PUT /api/options/settings {paper, enabled}` (real → 400),
-`POST /api/options/kill?on=`, `POST /api/options/close` (close the open spread now; the page confirms),
-`POST /api/options/hold`, `POST /api/options/capital` (the days, trades and chain are in `GET /api/options`).
-Stream topic `options`.
+open_pnl, charges, switches: {paper, real, enabled, vwap_exit, reentry_same_bias, hedge, killed, real_allowed,
+real_note}, settings, hedge_text, today: {status, why, timeline, range, prev, gap_pct, vwap, vix, trades, realised, hold,
+no_data, size_note, closed, hint, schedule}, guards: {kill, enabled, paper, hold, event_day, event_days, gap, daily_loss,
+window: {start, end, open}, entries, trades, no_data, trading_day, vix}, margin: {premium, est, planned, lots,
+worst_case, hedged, expiry, sessions_to_expiry, expiry_day, lot_size}, cards, open (the position with its legs, entry,
+value, pnl, stop_premium, target_value, be_active, `near_stop`, footer), bias, chain, rules, entries, days, trades,
+alerts, deposits, curve, contracts}`; opening the page starts the book), `PUT /api/options/settings {paper, enabled,
+vwap_exit, reentry_same_bias, hedge}` (real → 400), `POST /api/options/kill?on=`, `POST /api/options/close`,
+`POST /api/options/hold`, `POST /api/options/capital`. Stream topic `options`.
 
-**Page** (per the approved mock): Switches (Paper, Enabled, Kill; Real disabled with its note) / Today timeline / Guards /
-Margin · risk panels; six cards (capital, equity, today, win rate, days, charges); the Open spread table (legs) with its
-footer line; How the bias was found (4 steps, step 4 carries the chain line); the Option chain panel (OI bars ±5 strikes,
-OI change as colour, walls and PCR labelled); Rules; Recent days; Alerts. Home card "Options" and the spread's legs as
-positions ("Options · paper"); Settings section `options` (Real hidden). Phone: panels stack, tables fold.
+**Page** (per the approved mock "directional option buying"): Switches (Paper, Real disabled, Enabled "looks for a bias
+9:45 AM–3:10 PM", VWAP exit, Same bias again, Hedge "off · plain buy · on = sell 200 pts further out", Kill switch) /
+Today strip / Guards (entry window "9:45 AM – 3:10 PM · open · any time on the signal") / Margin · risk ("premium paid
+₹X · lots × premium × lot size · worst case = the premium"; hedge on: net debit); six cards; the Open position table
+(the bought leg with its stop meter, the hedge when on) with its footer; How the bias was found (4 steps + the entry);
+the Option chain panel; Report as if; Rules (Book / Bias / Chain / Strikes / Size / Exits / No entry / Fills / Entries);
+Recent days; Alerts. Home card "Options" and the legs as positions ("Options · paper"); Settings section `options`.
 
 **Alerts** (Telegram, tagged "paper"; `backend/alerts/messages.py` `options_*`, sent by `run_options_tick` right after
-the tick from the alerts the book recorded, each once — the key `day|opt-kind-key` in `sent_alerts`, so a restart never
-repeats one; no extra Kite call): 🧭 the bias found in three lines: the SELL / BUY legs with lots and credit · stop /
-target / worst case · margin · sessions · VIX (the price line and the chain scoring are on the Options page); 🎯 target / 🛑 premium,
-VWAP or breakeven stop / ⏱ time or hard exit / ✋ closed by you with the P&L, the time held and "breakeven stop was armed
-at …"; 🧭 "no trade today" at 11:00 with the range, where VWAP sat and the next look; the 3:35 PM day summary (trades,
-P&L, book value and return since the start, days traded of days, win rate) is recorded for the API but no longer sent:
-the book's line is in the one 🌙 day summary at 3:40 PM; one-liners for "bias found · chain
-disagrees", the daily loss limit, an event day skipped, VIX half size, no sold strike with enough premium, and "no data ·
-Kite login missing". Rupees use the Indian grouping (₹3,06,800), times are 12-hour IST. **Commands**: `opt` (today's
-status, the open spread with its P&L, the book), `opt close` (close the open spread now, the exit line replies), `opt
-hold` (no new entries today). **Attention** (the 🧩 dot): the kill switch, an open spread within 20% of the way to its
-premium stop, the daily loss limit hit, no data on a trading day, no login with a spread open.
+the tick from the alerts the book recorded, each once): 🧭 the bias found: "bought 24000 CE @120 · stop 90 · target 180"
+(the hedge leg named when on) · lots, premium paid, worst case · to cost / trail, time stop and VWAP exits · sessions /
+VIX; 🎯 target / 🛑 premium, trail or VWAP stop / ⏱ time stop, time or hard exit / ✋ closed by you with the P&L and the
+time held; 🧭 "no trade today" at 3:10 PM; one-liners for "chain disagrees", the daily loss limit, an event day skipped,
+VIX half size, the strike not quoted, "no data". The 3:35 PM day summary is in the one 🌙 day summary at 3:40 PM.
+**Commands**: `opt` (today's status, the open position with its P&L), `opt close`, `opt hold`. **Attention** (the 🧩
+dot): the kill switch, an open position within 20% of the way to its stop, the daily loss limit hit, no data on a
+trading day, no login with a position open.
 
 **Settings** (`options.*`, section "Options"; `real` is not shown and cannot be set):
 
 | Key | Default | Meaning |
 |---|---|---|
 | `capital` / `capital_per_lot` / `max_lots` | 300000 / 150000 / 2 | the book's capital; 1 lot per this much; lots at most |
-| `hedge_points` / `max_delta` / `min_premium` / `otm_pct` | 250 / 0.30 / 20 / 1.0 | the hedge distance; the sold strike's delta cap, premium floor and OTM floor |
-| `stop_pct` / `stop_pct_expiry` / `be_after_pct` / `target_pct` | 100 / 70 / 40 / 60 | the premium stop (2×; 1.7× on expiry day), the breakeven switch, the target |
-| `vwap_exit` | on | the VWAP exit (a switch on the Options page too) |
-| `vwap_stop_closes` / `vwap_stop_margin_pts` | 2 / 10 | the VWAP stop: this many 5-minute closes through VWAP in a row, or one this many points through (paper) |
-| `time_exit` / `window_start` / `window_end` | 15:10 / 09:45 / 11:00 | the time exit; the bias window |
-| `max_trades_day` / `daily_loss_pct` / `max_gap_pct` | 3 / 1.5 / 1.0 | trades a day (re-entries count, the afternoon pair = 1; a saved 2 is raised to 3 once); the daily loss limit (% of capital); the gap filter |
-| `reentry_same_bias` | on | after a premium / VWAP / breakeven stop, the same bias once more (once per bias) on a close back over the range and VWAP (a switch on the Options page) |
-| `reentry_late` / `reentry_until` | on / 13:00 | re-entries (same or flipped bias) until this time instead of `window_end`; first entries keep `window_end` (a switch on the Options page) |
-| `afternoon_sell` / `afternoon_time` / `afternoon_max_range_pct` | on / 13:30 / 0.6 | the afternoon pair: at this time, flat, the day's range ≤ this % of spot (a switch on the Options page) |
+| `hedge` / `hedge_points` | off / 200 | the hedge switch (a switch on the Options page too); the sold hedge this many points further out |
+| `stop_pct` / `be_after_pct` / `trail_pts` / `target_pct` | 25 / 25 / 20 / 50 | the premium stop; to cost at +this %, then the trail in points; the target |
+| `time_stop_min` / `time_stop_gain_pct` | 30 / 10 | the time stop: not up this % within this many minutes → exit |
+| `vwap_exit` / `vwap_stop_closes` / `vwap_stop_margin_pts` | on / 2 / 10 | the VWAP exit (a switch too): this many 5-minute closes through VWAP in a row, or one this many points through |
+| `time_exit` / `window_start` | 15:10 / 09:45 | the time exit (also the end of the entry window); the bias window's start |
+| `max_trades_day` / `reentry_same_bias` | 3 / on | trades a day (re-entries count); the same bias once more after a stop (a switch too) |
+| `daily_loss_pct` / `max_gap_pct` | 1.5 / 1.0 | the daily loss limit (% of capital); the gap filter |
 | `vix_half` / `pcr_bull` / `pcr_bear` | 20 / 1.1 / 0.9 | VIX half size; the PCR thresholds of the chain score |
-| `margin_per_lot` / `event_days` | 52000 / "" | the margin estimate per lot; no-entry dates (ISO, comma-separated) |
+| `event_days` | "" | no-entry dates (ISO, comma-separated) |
 | `paper` / `enabled` / `real` | on / on / off | the switches (`real` stays off: not wired) |
 
-#### Options · more entries
-
-Three entry modes, **all on by default (paper)**, each its own `OptionsConfig` key, a Settings help line and a switch in
-the Options page's Switches panel (`PUT /api/options/settings {"reentry_same_bias" | "reentry_late" | "afternoon_sell":
-bool}`, like `vwap_exit`). `max_trades_day` is 3 (every entry below counts; the afternoon pair counts as one).
-
-1. **Same bias again** (`reentry_same_bias`): after a directional spread stopped out (premium, VWAP or breakeven stop —
-   not a target, the time exit, the kill switch or "closed by you"), the book may re-enter on the **same** bias, once
-   per bias a day, when a later 5-minute close is back on the right side of the opening range and the futures VWAP
-   (bullish: close > range high and > VWAP; bearish: the mirror; the previous day's level is not needed), the chain
-   score still confirms (≥ 1; 0 = "chain disagrees") and the daily loss guard allows. Timeline "re-entry · same bias ·
-   after the VWAP stop at 9:55 AM: close 25,300 back over the range high 25,100 and VWAP 25,131 · sold …"; Telegram
-   "<i>re-entry (2 of 3) · same bias · …</i>". The flipped-bias re-entry stays as it was ("re-entry · flipped bias ·
-   sold …", Telegram "re-entry (2 of 3) · the bias flipped").
-2. **Re-entries until 1:00 PM** (`reentry_late`, `reentry_until` "13:00"): re-entries (same or flipped bias) are looked
-   for on 5-minute closes until `reentry_until` instead of `window_end`; **first entries keep `window_end`** (no first
-   spread at 11:30). A day with a closed trade stays "closed" (open for a re-entry) until `reentry_until`, then "done";
-   the bias step runs after 11:00 only while flat with a trade done. Expiry day keeps its own stop rules.
-3. **Afternoon sell** (`afternoon_sell`, `afternoon_time` "13:30", `afternoon_max_range_pct` 0.6): once a day, the first
-   tick at / after `afternoon_time` (before the time exit): when no spread is open, the day's range so far (high − low of
-   the index's complete 5-minute bars since 9:15) is ≤ 0.6% of spot and spot is inside the opening range's band (range
-   low − 0.25% … range high + 0.25%), the book sells **two** credit spreads: a call spread above and a put spread below
-   (the usual strike selector per side: delta / premium / OTM / wall rules, `hedge_points`), half the directional size
-   each side (1 lot each at ₹3,00,000; VIX halving as today, 1 lot at least). Exits per side: the premium stop
-   (`stop_pct`; `stop_pct_expiry` on expiry day), breakeven after `be_after_pct`, the target (on that side's own
-   credit), the time / hard exit; **no VWAP exit** (non-directional). Guards: kill switch, enabled / paper, hold-today,
-   event day, the gap filter, the daily loss limit, `max_trades_day`. Telegram "🧩 Options · paper · afternoon sell ·
-   1:30 PM · 25,350 CE / 24,750 PE · credit ₹6,038 · range 0.4% · exits: premium 2× · time 3:10 PM" with the legs and
-   stops under it; a skipped look is a timeline line ("afternoon sell · no entry · day range 0.76% > 0.6%").
-
-**The pair's shape**: `st.open = {kind: "afternoon", pair, sides: [CE spread, PE spread], …}` while open; in
-`options_trades` **two rows, one per side**, each a normal spread row (sold / hedge / credit / qty / net …) plus `kind:
-"afternoon"`, `pair: "<day>|<n>"` (the same on both), `side: "CE" | "PE"`, `bias: "NEUTRAL"`. Directional rows carry
-`kind` first / flip / same and `entry_why`. The `options_days` row counts the pair as **one** trade (`trades`; `rows`
-= rows written, `kinds` = ["first", "same", "afternoon", …]), `strikes` "25,350 CE / 24,750 PE", `result` "afternoon CE
-time exit / PE target"; the 🌙 day summary line says "1 trade (incl. the afternoon pair)". Report as if replays each
-side's row as its own spread with VWAP off under every rule.
-
-**On the page**: the Switches panel (Same bias again · Re-entry to 1:00 PM · Afternoon sell), the Guards' "Entry window"
-(… · re-entry to 1:00 PM) and "More entries" rows, the status lines with what can still open ("re-entry possible until
-1:00 PM · bullish again on a close back over the range and VWAP · or a bearish flip · afternoon sell looks at 1:30 PM"),
-the open panel with four legs for the pair, the bias panel's "Afternoon sell" step (why it did or did not sell), and
-`GET /api/options` → `entries` ("entries: re-entry same bias · until 1:00 PM · afternoon sell 1:30 PM"),
-`today.hint`, `today.afternoon`, `guards.entries`. All three off = the old flow (one re-entry, on a flipped bias,
-inside the window; with `max_trades_day` 2).
-
-#### Options · exit rules and Report as if
-
-The premium stop defaults to **2×** (`stop_pct` 100: sold at ₹60 → stop at ₹120; `stop_pct_expiry` 70 = 1.7× on expiry
-day; it was 1.5× / 35%), and the VWAP exit has its own switch, `vwap_exit` (default on; the "VWAP exit" switch next to
-"Enabled" on the Options page, `PUT /api/options/settings {"vwap_exit": false}`, paper only). **Saved settings on the
-server override these defaults**: a server that saved `stop_pct` 50 keeps 1.5× until it is changed in Settings → NIFTY
-options. The entry message, the timeline's entry line and the open spread's footer say which rules are live, e.g.
-"exits: premium 2× · VWAP on" (n× = 1 + `stop_pct`/100).
+#### Options · Report as if
 
 **Report as if · exit rules** (`backend/options/asif.py`, `GET /api/options/asif?days=60`, the panel on the Options page
-with 30 / 60 / 90 days and a "per trade" fold) replays every closed spread of the window on its day's chain snapshots
-(`options_chain_snap` kinds live / bias / close, the trade's expiry, the two legs; mid = (bid + ask) / 2, else the last
-price) from its real entry, under four rules: **as is** (the saved settings), **2× only** (100 / 70, VWAP off), **2× +
-VWAP** (100 / 70, VWAP on), **1.5× only** (50 / 35, VWAP off). Each snapshot before `time_exit` is tested as the book
-does (breakeven armed after `be_after_pct`, the premium stop, the breakeven stop, the target); the first snapshot at or
-after the time exit closes it (the 15:30 close snapshot when the 15:10 one is missing). Exit fills mid ± ₹1 a leg, the
-book's `charges()`. The snapshots carry no VWAP path, so **a VWAP exit is never invented**: a rule with VWAP on keeps a
-real VWAP exit at its real time and fills; a rule with VWAP off ignores it and keeps stepping. After a real price stop
-the book stopped snapping every minute, so such a replay runs on the bias snapshots to 11:00 AM and the close snapshot
-("thin", counted in the note). A trade whose day has no snapshots (or an old row without legs) is counted in `trades`,
-marked `skipped` and left out of the sums.
+with 30 / 60 / 90 days and a "per trade" fold) replays every closed option buy of the window on its day's chain snapshots
+(`options_chain_snap` kinds live / bias / close, the trade's expiry, the bought leg and the hedge when on; mid = (bid +
+ask) / 2, else the last price) from its real entry, under four rules: **as is** (the saved settings, e.g. "−25 % / +50 %
++ VWAP"), **−25 % / +50 % only**, **−30 % / +60 % + VWAP**, **−20 % / +40 % only**. Each snapshot before `time_exit` is
+tested as the book does (`book.price_exit`: the premium stop, to cost + trail, the target, the time stop); the first
+snapshot at or after the time exit closes it. Exit fills mid ± ₹1 a leg, the book's `charges()`. The snapshots carry no
+VWAP path, so **a VWAP exit is never invented**: a rule with VWAP on keeps a real VWAP exit at its real time and fills; a
+rule with VWAP off ignores it and keeps stepping. A trade whose day has no snapshots, an old row without legs and the old
+credit-spread rows are counted in `trades`, marked `skipped` and left out of the sums.
 
-Shape: `{from, to, days, trades, replayed, skipped, snapshots_ok, thin, rules: [{key, label, stop_pct, stop_pct_expiry,
-vwap, actual, trades, won, net, avg, worst, exits: {premium, breakeven, target, vwap, time}}], per_trade: [{id, day, bias,
-strikes, actual: {why, label, net}, by_rule: {key: {why, net, exit_t}}, skipped, thin}], note, time_exit}` (rupees
-rounded to 2; `exit_t` 12-hour).
+Shape: `{from, to, days, trades, replayed, skipped, snapshots_ok, thin, rules: [{key, label, stop_pct, target_pct, vwap,
+actual, trades, won, net, avg, worst, exits: {premium, trail, target, time_stop, vwap, time}}], per_trade: [{id, day,
+bias, strikes, actual: {why, label, net}, by_rule: {key: {why, net, exit_t}}, skipped, thin}], note, time_exit}`.
 
-Tests: `tests/test_options_rules.py`, `tests/test_options_book.py`, `tests/test_options_api.py`, `tests/test_options_alerts.py`,
-`tests/test_options_asif.py`.
+Tests: `tests/test_options_rules.py`, `tests/test_options_book.py`, `tests/test_options_entries.py`,
+`tests/test_options_api.py`, `tests/test_options_alerts.py`, `tests/test_options_asif.py`.
 
 ### 🤖 Local AI (PR 1 · infrastructure)
 

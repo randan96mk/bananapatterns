@@ -926,9 +926,8 @@ class OptionsSettings(BaseModel):
     real: Optional[bool] = None
     enabled: Optional[bool] = None
     vwap_exit: Optional[bool] = None
-    reentry_same_bias: Optional[bool] = None          # 🧩 more entries: the same bias again after a stop
-    reentry_late: Optional[bool] = None               # ... re-entries until reentry_until
-    afternoon_sell: Optional[bool] = None             # ... the afternoon pair
+    reentry_same_bias: Optional[bool] = None          # 🧩 the same bias again after a stop
+    hedge: Optional[bool] = None                      # off = a plain buy; on = also sell one hedge_points further out
 
 
 class OptionsCapital(BaseModel):
@@ -937,7 +936,7 @@ class OptionsCapital(BaseModel):
 
 @router.get("/options")
 def options_summary():
-    """🧩 The options book: switches, today's timeline, guards, margin, cards, the open spread, the bias steps, the chain,
+    """🧩 The options book: switches, today's timeline, guards, the premium at risk, cards, the open position, the bias steps, the chain,
     the rules, recent days, trades, alerts."""
     from backend.options import book as obook
     st = S()
@@ -948,8 +947,7 @@ def options_summary():
 
 @router.put("/options/settings")
 def options_settings(req: OptionsSettings):
-    """paper / enabled / vwap_exit / reentry_same_bias / reentry_late / afternoon_sell; real=true is refused (400 "not
-    wired": no webhook yet)."""
+    """paper / enabled / vwap_exit / reentry_same_bias / hedge; real=true is refused (400 "not wired": no webhook yet)."""
     from backend.options import book as obook
     try:
         return obook.set_switches(S().config, **req.model_dump(exclude_none=True))
@@ -959,7 +957,7 @@ def options_settings(req: OptionsSettings):
 
 @router.post("/options/kill")
 def options_kill(on: bool = True):
-    """The options kill switch: on, an open spread is closed at once."""
+    """The options kill switch: on, an open position is closed at once."""
     from backend.options import book as obook
     st = S()
     return obook.set_killed(on, st.config, st.client)
@@ -967,7 +965,7 @@ def options_kill(on: bool = True):
 
 @router.post("/options/close")
 def options_close():
-    """Close the open spread now (the page confirms first)."""
+    """Close the open position now (the page confirms first)."""
     from backend.options import book as obook
     st = S()
     try:
@@ -978,7 +976,7 @@ def options_close():
 
 @router.post("/options/hold")
 def options_hold():
-    """No new entries today (an open spread keeps its exits)."""
+    """No new entries today (an open position keeps its exits)."""
     from backend.options import book as obook
     return obook.hold_today(S().config)
 
@@ -997,8 +995,8 @@ def options_capital(req: OptionsCapital):
 
 @router.get("/options/asif")
 def options_asif(days: int = Query(60, ge=1, le=1000)):
-    """Report as if · exit rules: the closed spreads of the last `days` days replayed on their days' chain snapshots
-    under the saved rule, 2× only, 2× + VWAP and 1.5× only (paper; VWAP exits kept at their real time, never invented)."""
+    """Report as if · exit rules: the closed option buys of the last `days` days replayed on their days' chain snapshots
+    under the saved rule, −25/+50 only, −30/+60 + VWAP and −20/+40 only (paper; VWAP exits kept at their real time, never invented)."""
     from backend.options import asif
     return asif.report(S().config, days)
 

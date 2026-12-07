@@ -119,14 +119,14 @@ def paper_summary(config: AppConfig) -> dict:
 
 
 def options_summary(config: AppConfig) -> dict:
-    """The options book: today's state, the open spread, the guards (VIX, event day, daily loss), the chain line."""
+    """The options book: today's state, the open position, the guards (VIX, event day, daily loss), the chain line."""
     from backend.options import book
     s = book.summary(config)
     t, o, g, c = s.get("today") or {}, s.get("open"), s.get("guards") or {}, s.get("chain") or {}
     return {"started": s.get("started"), "equity": s.get("equity"), "net": s.get("net"), "mtm_today": s.get("mtm_today"),
             "today": _pick_keys(t, ("date", "status", "why", "gap_pct", "vix", "trades", "realised", "hold", "no_data")),
             "bias": _pick_keys(s.get("bias") or {}, ("state", "at", "score", "line")),
-            "open": _pick_keys(o, ("bias", "expiry", "lots", "credit", "credit_rs", "value", "value_rs", "pnl", "stop_premium", "target_value", "opened_at", "near_stop",
+            "open": _pick_keys(o, ("bias", "expiry", "lots", "entry", "debit_rs", "value", "value_rs", "pnl", "stop_premium", "target_value", "opened_at", "near_stop",
                                    "legs")) if o else None,
             "guards": {k: g.get(k) for k in ("kill", "enabled", "hold", "event_day", "daily_loss", "vix", "window", "trades")},
             "chain": _pick_keys(c, ("at", "spot", "pcr", "walls", "line", "score", "vix"))}
@@ -253,7 +253,7 @@ TOOLS: dict[str, dict] = {
     "real_morning": {"fn": real_morning, "args": {"day": str}, "help": "the Real morning plan of a day: orders, skips, cash, free slots"},
     "real_summary": {"fn": real_summary, "args": {}, "help": "the Real book: account, positions, next orders, trade tally"},
     "paper_summary": {"fn": paper_summary, "args": {}, "help": "the Paper book: account, positions, next orders"},
-    "options_summary": {"fn": options_summary, "args": {}, "help": "the options book: today's state, the open spread, VIX, the chain line"},
+    "options_summary": {"fn": options_summary, "args": {}, "help": "the options book: today's state, the open option buy, VIX, the chain line"},
     "options_days": {"fn": options_days, "args": {"limit": int}, "help": "the last N options days: status, bias, trades, P&L"},
     "trades": {"fn": trades, "args": {"book": str, "days": int}, "help": "trades closed in the last N days in a book: real, paper or options"},
     "filings": {"fn": filings, "args": {"symbol": str, "days": int}, "help": "a stock's exchange filings and deals of the last N days"},

@@ -195,40 +195,23 @@ def test_oi_change_score_lines_and_snapshots():
         assert conn.execute("SELECT COUNT(*) FROM options_chain_snap").fetchone()[0] == 150
 
 
-def test_select_strikes_wall_rule_floor_and_hedge():
+def test_pick_strikes_atm_buy_and_the_hedge():
+    """The bought leg: the ATM strike (nearest 50) of the CE on a bullish bias, the PE on a bearish one; the hedge (on):
+    the same type hedge_points further out; a strike not quoted is no trade with the reason."""
+    from backend.options import book
     q, w = rows_for()
-    walls = ch.walls(q["rows"], 25150.0)
-    sel = ch.select_strikes("BULLISH", q["rows"], 25150.0, walls, 1.0, 0.30, 20.0, 250)
-    assert sel["ok"] and sel["sold"]["strike"] == 24800.0 and sel["hedge"]["strike"] == 24550.0 and sel["width"] == 250
-    assert sel["otm_strike"] == 24850.0 and sel["delta_strike"] == 24950.0 and sel["wall"] == 24800.0 and sel["credit"] > 20
-    # without a wall nearby: the farther of 1% OTM and the delta strike
-    sel = ch.select_strikes("BULLISH", q["rows"], 25150.0, {"support": 24550.0, "resistance": None}, 1.0, 0.30, 20.0, 250)
-    assert sel["sold"]["strike"] == 24850.0 and sel["hedge"]["strike"] == 24600.0
-    # a tighter delta cap pulls the sold strike further out (24800 at |delta| 0.196)
-    sel = ch.select_strikes("BULLISH", q["rows"], 25150.0, {"support": None, "resistance": None}, 1.0, 0.20, 20.0, 250)
-    assert sel["ok"] and sel["sold"]["strike"] == 24800.0 and sel["hedge"]["strike"] == 24550.0 and abs(sel["sold"]["delta"]) <= 0.20
-    # the premium floor steps the strike nearer, one at a time (24850 at Rs 61 fails a Rs 70 floor; 24900 at Rs 74 passes)
-    sel = ch.select_strikes("BULLISH", q["rows"], 25150.0, {"support": None, "resistance": None}, 1.0, 0.30, 70.0, 250)
-    assert sel["ok"] and sel["sold"]["strike"] == 24900.0 and sel["sold"]["mid"] >= 70 and sel["hedge"]["strike"] == 24650.0
-    # a hedge outside the quoted chain: no trade, with the reason
-    sel = ch.select_strikes("BULLISH", q["rows"], 25150.0, {"support": None, "resistance": None}, 1.0, 0.10, 20.0, 250)
-    assert not sel["ok"] and sel["why"] == "hedge 24,350 PE not quoted"
-    # the floor cannot be met before delta 0.35: no trade
-    sel = ch.select_strikes("BULLISH", q["rows"], 25150.0, {"support": None, "resistance": None}, 1.0, 0.30, 500.0, 250)
-    assert not sel["ok"] and "premium under Rs 500" in sel["why"]
-    # bearish mirror: calls, at or above the call wall when it is near
-    sel = ch.select_strikes("BEARISH", q["rows"], 25150.0, {"support": None, "resistance": 25300.0}, 1.0, 0.30, 20.0, 250)
-    assert sel["ok"] and sel["sold"]["type"] == "CE" and sel["sold"]["strike"] >= 25300.0 and sel["hedge"]["strike"] == sel["sold"]["strike"] + 250
-    # the hedge under Rs 2 falls back to 200 points
-    cheap = [{**r, "mid": (0.5 if r["strike"] == 24550.0 else r["mid"])} for r in q["rows"]]
-    sel = ch.select_strikes("BULLISH", cheap, 25150.0, walls, 1.0, 0.30, 20.0, 250)
-    assert sel["hedge"]["strike"] == 24600.0 and sel["width"] == 200
-    # the sold side not quoted at all
-    assert not ch.select_strikes("BULLISH", [r for r in q["rows"] if r["type"] == "CE"], 25150.0, walls, 1.0, 0.30, 20.0, 250)["ok"]
-    # expiry day: tiny premiums push the strike nearer until Rs 20 (the delta cap at 0.35 still holds)
-    qx, _ = rows_for(iv=0.18, sessions=0, t="09:50")
-    sel = ch.select_strikes("BULLISH", qx["rows"], 25150.0, {"support": None, "resistance": None}, 1.0, 0.30, 20.0, 250)
-    assert sel["ok"] and sel["sold"]["mid"] >= 20.0 and abs(sel["sold"]["delta"]) <= 0.35
+    assert ch.row(q["rows"], 25150.0, "CE")["type"] == "CE" and ch.row(q["rows"], 99000.0, "CE") is None
+    sel = book.pick_strikes("BULLISH", q["rows"], 25160.0, False, 200)
+    assert sel["ok"] and (sel["bought"]["strike"], sel["bought"]["type"]) == (25150.0, "CE") and sel["hedge"] is None
+    sel = book.pick_strikes("BEARISH", q["rows"], 25130.0, False, 200)
+    assert sel["ok"] and (sel["bought"]["strike"], sel["bought"]["type"]) == (25150.0, "PE")
+    sel = book.pick_strikes("BULLISH", q["rows"], 25150.0, True, 200)
+    assert sel["ok"] and (sel["hedge"]["strike"], sel["hedge"]["type"]) == (25350.0, "CE")
+    sel = book.pick_strikes("BEARISH", q["rows"], 25150.0, True, 200)
+    assert sel["ok"] and (sel["hedge"]["strike"], sel["hedge"]["type"]) == (24950.0, "PE")
+    sel = book.pick_strikes("BULLISH", q["rows"], 25150.0, True, 5000)
+    assert not sel["ok"] and sel["why"] == "hedge 30,150 CE not quoted"
+    assert book.pick_strikes("BULLISH", [r for r in q["rows"] if r["type"] == "PE"], 25150.0, False, 200)["why"] == "strike 25,150 CE not quoted"
 
 
 def test_mid_from_depth():

@@ -578,14 +578,11 @@ def _options_row(config: AppConfig, now: datetime, live: bool) -> Optional[dict]
     x = _options_today(config, now)
     if x is None:
         return None
-    c = config.options
     if x["trades"] or x.get("open"):
         v = [(_inr(x["pnl"], True), _tone(x["pnl"])), (f"{x['trades']} trade{'s' if x['trades'] != 1 else ''}", "")]
     else:
         v = [("no trade today" if live else "₹0 · no trade", "dim" if live else "")]
     sub = x.get("text") or ""
-    if live and not x["trades"] and getattr(c, "afternoon_sell", False):
-        sub = " · ".join(s for s in (sub, f"afternoon look {ampm(c.afternoon_time)}") if s)
     return row(" · paper", v, sub or None, b="Options", icon="🧩")
 
 

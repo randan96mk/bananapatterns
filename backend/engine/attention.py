@@ -113,11 +113,11 @@ def _ai(config, now=None) -> list:
     return out
 
 
-NEAR_STOP = 0.8          # 🧩 the sold premium has covered 80% of the way from its entry to the premium stop
+NEAR_STOP = 0.8          # 🧩 the premium has covered 80% of the way from its entry to the premium stop
 
 
 def _options(config, kite: bool, now=None) -> list:
-    """🧩 The options tab: the kill switch, an open spread near its premium stop (within 20% of the way left), the daily
+    """🧩 The options tab: the kill switch, an open position near its premium stop (within 20% of the way left), the daily
     loss limit hit, no data today (Kite login missing on a trading day). Reads the book's state only: no Kite call."""
     from datetime import datetime
 
@@ -133,18 +133,17 @@ def _options(config, kite: bool, now=None) -> list:
     if d.get("date") != now.date().isoformat():
         d = {}
     if book.killed():
-        out.append(("warn", "Options kill switch ON: no new spreads" + (" · the open spread is closed at once" if st.get("open") else "")))
+        out.append(("warn", "Options kill switch ON: no new entries" + (" · the open position is closed at once" if st.get("open") else "")))
     o = st.get("open")
-    for x in book.spreads_of(o):                              # the afternoon pair: each side
-        s = x["sold"]
-        way = x["stop_premium"] - s["entry"]
-        if way > 0 and s.get("last") is not None and s["last"] >= s["entry"] + NEAR_STOP * way:
-            out.append(("sell", f"Options spread near its stop: {s['strike']:,.0f} {s['type']} at {s['last']:.2f} vs stop {x['stop_premium']:.2f}"))
     if o:
+        b, value = o["bought"], book._value(o)
+        way = o["entry"] - o["stop_premium"]                  # 0 or less once the stop is at cost / trailing
+        if way > 0 and value <= o["entry"] - NEAR_STOP * way:
+            out.append(("sell", f"Options buy near its stop: {b['strike']:,.0f} {b['type']} at {value:.2f} vs stop {o['stop_premium']:.2f}"))
         if not kite:
-            out.append(("warn", "Kite not logged in: the open options spread is NOT marked (the 15:20 hard exit still closes it)"))
+            out.append(("warn", "Kite not logged in: the open options position is NOT marked (the 15:20 hard exit still closes it)"))
     if book._daily_loss(st, config.options)["hit"]:
-        out.append(("sell", "Options daily loss limit reached: no new spreads today"))
+        out.append(("sell", "Options daily loss limit reached: no new entries today"))
     if d.get("no_data") and is_trading_day(now.date()):
         out.append(("warn", f"Options: {d.get('why') or 'no data today'}"))
     return out

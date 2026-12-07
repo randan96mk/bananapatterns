@@ -73,7 +73,7 @@ def trades(frm: str, to: str) -> list[dict]:
             "SELECT id, day, payload FROM options_trades WHERE day >= ? AND day <= ? ORDER BY id", (frm, to))]
     for t in opts:
         out.append({"book": "options", "key": f"options:{t['id']}", "symbol": "NIFTY", "side": t.get("bias"), "qty": t.get("qty"),
-                    "entry": t.get("credit"), "exit": t.get("cost"), "net": t.get("net"), "why": t.get("label") or t.get("why"),
+                    "entry": t.get("entry", t.get("credit")), "exit": t.get("exit", t.get("cost")), "net": t.get("net"), "why": t.get("label") or t.get("why"),
                     "in": t["day"], "out": t["day"], "days": 0})          # the payload's in / out are clock times
     for t in out:
         t["net"] = round(_num(t.get("net")) or 0.0, 2)

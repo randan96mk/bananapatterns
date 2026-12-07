@@ -186,7 +186,7 @@ def test_hold_options_rule_event_day_and_vix(cfg):
         conn.execute("INSERT INTO options_days (day, payload) VALUES (?, ?)", (DAY, json.dumps({"day": DAY, "vix": 22.4})))
     assert obook.has_account()
     out = suggest._hold_options_candidates(cfg, DAY, TOMORROW)
-    assert len(out) == 1 and out[0]["action"]["path"] == "POST /api/options/hold" and out[0]["expires_at"] == f"{TOMORROW}T11:00:00+05:30"
+    assert len(out) == 1 and out[0]["action"]["path"] == "POST /api/options/hold" and out[0]["expires_at"] == f"{TOMORROW}T15:10:00+05:30"
     assert out[0]["evidence"][0]["text"] == "India VIX closed at 22.4, over the half-size line 20"
     with get_db() as conn:
         conn.execute("UPDATE options_days SET payload = ?", (json.dumps({"day": DAY, "vix": 12.0}),))

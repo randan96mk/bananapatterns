@@ -28,21 +28,21 @@ def _options_summary(config: AppConfig) -> Optional[dict]:
 
 
 def _options_rows(os_: Optional[dict]) -> list:
-    """The open spread's two legs as Home position rows (book 'options', account 'Options · paper'): the sold leg is
-    short with the premium stop, the hedge long with no stop of its own (it exits with the sold leg)."""
+    """The open option buy as Home position rows (book 'options', account 'Options · paper'): the bought leg is long
+    with the premium stop, the hedge (when on) short with no stop of its own (it exits with the bought leg)."""
     o = (os_ or {}).get("open")
     if not o:
         return []
     out = []
     for leg in o["legs"]:
-        sold = leg["leg"] == "sold"
+        bought = leg["leg"] == "bought"
         now, entry, qty = leg["last"], leg["entry"], leg["qty"]
-        stop = (leg.get("stop") or o["stop_premium"]) if sold else None
-        strat = "NIFTY afternoon pair (call + put spreads)" if o.get("kind") == "afternoon" else f"NIFTY {o['bias'].lower()} credit spread"
+        stop = o["stop_premium"] if bought else None
+        strat = f"NIFTY {o['bias'].lower()} option buy" + (" (hedged)" if o.get("hedged") else "")
         out.append({"book": "options", "account": "Options · paper", "strategy": strat,
-                    "symbol": f"NIFTY {leg['strike']:,.0f} {leg['type']}", "side": "short" if sold else "long", "qty": qty, "lots": o["lots"],
-                    "entry": entry, "now": now, "pnl": leg["pnl"], "pct": _pct(leg["pnl"], o.get("margin_est") or entry * qty), "stop": stop,   # % of the margin estimate
-                    "stop_dist": round((stop - now) / stop * 100, 2) if sold and stop else None,      # % of the stop premium still to go
+                    "symbol": f"NIFTY {leg['strike']:,.0f} {leg['type']}", "side": "long" if bought else "short", "qty": qty, "lots": o["lots"],
+                    "entry": entry, "now": now, "pnl": leg["pnl"], "pct": _pct(leg["pnl"], o.get("debit_rs") or entry * qty), "stop": stop,   # % of the premium paid
+                    "stop_dist": round((o["value"] - stop) / o["value"] * 100, 2) if bought and stop and o.get("value") else None,   # % of the value still to go
                     "opened": o["opened_at"], "contract": leg["tradingsymbol"],
                     "expiry": o["expiry"], "live": bool(o.get("marked_at"))})
     return out
@@ -491,7 +491,7 @@ def close_pulse(config: AppConfig) -> dict:
 def facts(config: AppConfig, accts: dict, pos: list, curve: list) -> dict:
     """One fact per account card (the bottom-left of the card): today's high / low, Real's capital in use and
     slots, each paper book vs NIFTY and its filter state, Follow's open book and the breakouts it buys at the next
-    open, the options book's spread."""
+    open, the options book's position."""
     out = {}
     if curve:
         hi = max(curve, key=lambda x: x[1])
@@ -554,13 +554,13 @@ def overview(config: AppConfig, quote=None) -> dict:
             accts[b]["spark_nifty"] = spark_nifty("paper_equity", k, a["account"].get("capital") or 0)
         except Exception:
             pass
-    if opt_s:                                               # 🧩 the options book (paper): equity, today, the open spread
+    if opt_s:                                               # 🧩 the options book (paper): equity, today, the open position
         last = cv.get("options", [])[-1][0] if cv.get("options") else None
         o = opt_s.get("open")
         accts["options"] = {"name": "Options", "value": opt_s["equity"], "net": opt_s["net"], "return": opt_s["return"], "last_day": last,
                             "day_pnl": opt_s.get("mtm_today") or 0.0, "positions": 1 if o else 0, "lots": o["lots"] if o else 0, "bias": (o or {}).get("bias") or (opt_s.get("bias") or {}).get("state"),
                             "status": (opt_s.get("today") or {}).get("status"), "mode": "paper", "killed": bool((opt_s.get("guards") or {}).get("kill")),
-                            "margin_pct": round(100 * (opt_s.get("margin") or {}).get("est", 0) / opt_s["capital"], 1) if opt_s.get("capital") else None,
+                            "margin_pct": round(100 * ((opt_s.get("margin") or {}).get("est") or 0) / opt_s["capital"], 1) if opt_s.get("capital") else None,
                             "spark": [e for _, e in cv.get("options", [])[-30:]], "spark_nifty": []}
     try:                                                    # 📈 Follow: every breakout bought blindly (read-only)
         from backend.engine import follow
