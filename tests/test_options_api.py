@@ -15,11 +15,13 @@ from tests.test_options_book import DAY, EXPIRY, World, at, path, run_day, seed_
 
 def test_config_defaults_and_section():
     c = OptionsConfig()
-    assert (c.capital, c.capital_per_lot, c.max_lots, c.hedge_points, c.max_delta, c.min_premium, c.otm_pct) == (300000, 150000, 2, 250, 0.30, 20, 1.0)
-    assert (c.stop_pct, c.stop_pct_expiry, c.be_after_pct, c.target_pct, c.time_exit, c.window_start, c.window_end) == (100, 35 * 2, 40, 60, "15:10", "09:45", "11:00")
-    assert (c.max_trades_day, c.daily_loss_pct, c.vix_half, c.pcr_bull, c.pcr_bear, c.max_gap_pct, c.margin_per_lot) == (3, 1.5, 20, 1.1, 0.9, 1.0, 52000)
-    assert (c.event_days, c.paper, c.real, c.enabled, c.vwap_exit) == ("", True, False, True, True)
-    assert (c.reentry_same_bias, c.reentry_late, c.reentry_until, c.afternoon_sell, c.afternoon_time, c.afternoon_max_range_pct) == (True, True, "13:00", True, "13:30", 0.6)
+    assert (c.capital, c.capital_per_lot, c.max_lots, c.hedge, c.hedge_points) == (300000, 150000, 2, False, 200)
+    assert (c.stop_pct, c.be_after_pct, c.trail_pts, c.target_pct, c.time_stop_min, c.time_stop_gain_pct) == (25, 25, 20, 50, 30, 10)
+    assert (c.time_exit, c.window_start, c.max_trades_day, c.daily_loss_pct, c.vix_half, c.pcr_bull, c.pcr_bear, c.max_gap_pct) == ("15:10", "09:45", 3, 1.5, 20, 1.1, 0.9, 1.0)
+    assert (c.event_days, c.paper, c.real, c.enabled, c.vwap_exit, c.reentry_same_bias) == ("", True, False, True, True, True)
+    for gone in ("max_delta", "min_premium", "otm_pct", "stop_pct_expiry", "window_end", "reentry_late", "reentry_until", "afternoon_sell",
+                 "afternoon_time", "afternoon_max_range_pct", "margin_per_lot"):
+        assert not hasattr(c, gone)
     assert PERSISTED_SECTIONS["options"] is OptionsConfig and AppConfig().section("options").capital == 300000
     cfg = AppConfig()
     out = cfg.update_section("options", {"max_lots": "3", "event_days": "2026-12-05", "paper": "false"})
@@ -107,9 +109,9 @@ def test_routes_and_stream(api, monkeypatch):
     monkeypatch.setattr(book, "now_ist", lambda: "2026-11-10T12:00:00+05:30")   # chain_view and the state stamps read it too
     d = tc.get("/api/options").json()
     assert d["started"] is True and d["capital"] == 300000.0 and d["switches"] == {"paper": True, "real": False, "enabled": True, "vwap_exit": True, "reentry_same_bias": True,
-                                                                                    "reentry_late": True, "afternoon_sell": True, "killed": False, "real_allowed": False, "real_note": "no webhook yet · stays off"}
+                                                                                    "hedge": False, "killed": False, "real_allowed": False, "real_note": "no webhook yet · stays off"}
     assert d["open"] is None and d["today"]["timeline"] == [] and len(d["cards"]) == 6 and len(d["rules"]) == 9 and d["chain"]["strikes"] == []
-    assert d["guards"]["daily_loss"] == {"used": 0.0, "limit": 4500.0, "hit": False} and d["margin"]["per_lot"] == 52000.0 and d["bias"]["steps"][0]["text"] == "waiting for 9:30"
+    assert d["guards"]["daily_loss"] == {"used": 0.0, "limit": 4500.0, "hit": False} and d["margin"]["lots"] == 2 and d["margin"]["hedged"] is False and d["bias"]["steps"][0]["text"] == "waiting for 9:30"
     assert d["today"]["schedule"][-1] == {"t": "3:35 PM", "text": "day summary"}
     # the Real switch: refused on both PUTs
     r = tc.put("/api/options/settings", json={"real": True})
@@ -142,7 +144,7 @@ def test_routes_and_stream(api, monkeypatch):
     d = tc.get("/api/options").json()
     assert d["started"] and d["days"][0]["result"] == "target" and d["trades"][0]["why"] == "target" and d["curve"]["dates"] == [DAY.isoformat()]
     assert d["today"]["timeline"] == [] or d["today"]["date"] != DAY.isoformat()                     # the summary is for the real today
-    assert book.days()[0]["strikes"] == "24,800 PE / 24,550 PE" and len(book.trades()) == 1
+    assert book.days()[0]["strikes"] == "25,150 CE" and len(book.trades()) == 1
     c = book.chain_view()
     assert c["kind"] == "close" and len(c["strikes"]) == 25 and c["walls"]["support"] and c["pcr"] > 1
     text = tc.get("/api/stream?topics=options,schedule&once=1").text
@@ -154,15 +156,15 @@ def test_routes_and_stream(api, monkeypatch):
         assert conn.execute("SELECT COUNT(*) FROM options_chain_snap").fetchone()[0] > 100              # nothing deleted along the way
 
 
-def test_home_overview_carries_the_options_book(prev_day_and_open_spread):
-    """🏠 Home: the options account (equity, today, the open spread) and the spread's legs as position rows."""
+def test_home_overview_carries_the_options_book(prev_day_and_open_buy):
+    """🏠 Home: the options account (equity, today, the open position) and the bought leg as a long position row."""
     from backend.engine import overview
-    cfg = prev_day_and_open_spread
+    cfg = prev_day_and_open_buy
     o = overview.overview(cfg)
     a = o["accounts"]["options"]
     assert a["name"] == "Options" and a["positions"] == 1 and a["bias"] == "BULLISH" and a["mode"] == "paper" and a["killed"] is False and a["lots"] == 2
     rows = [p for p in o["positions"] if p["book"] == "options"]
-    assert [r["side"] for r in rows] == ["short", "long"] and rows[0]["stop"] and rows[1]["stop"] is None and rows[0]["symbol"].startswith("NIFTY 24,800 PE")
+    assert [r["side"] for r in rows] == ["long"] and rows[0]["stop"] and rows[0]["symbol"].startswith("NIFTY 25,150 CE") and rows[0]["strategy"] == "NIFTY bullish option buy"
     assert 0 < rows[0]["stop_dist"] < 100 and rows[0]["account"] == "Options · paper"
     assert o["facts"]["options"]["open"] == 1 and o["facts"]["options"]["max_lots"] == 2
     book.reset()
@@ -170,7 +172,7 @@ def test_home_overview_carries_the_options_book(prev_day_and_open_spread):
 
 
 @pytest.fixture
-def prev_day_and_open_spread():
+def prev_day_and_open_buy():
     seed_prev_day()
     cfg = AppConfig()
     cfg.options = replace(cfg.options, capital=300000.0)

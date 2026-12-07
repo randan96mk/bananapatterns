@@ -1,19 +1,18 @@
-"""🧩 Report as if · exit rules: every closed spread in `options_trades` replayed on its day's 5-minute chain snapshots
-under other exit rules, so a change to the stops can be SEEN before it is switched on.
+"""🧩 Report as if · exit rules: every closed option buy in `options_trades` replayed on its day's 5-minute chain
+snapshots under other exit rules, so a change to the stops can be SEEN before it is switched on.
 
-The replay starts from the trade's real entry (`sold.entry`, `hedge.entry`, `credit`, `qty`, `opened_at`) and steps
-through the `options_chain_snap` rows of that day (kinds live / bias / close, the trade's expiry, ts order) for the two
-legs: mid = (bid + ask) / 2 when both are there, else the last price. On each snapshot before the time exit the rule
-is applied as the book does it: breakeven armed after `be_after_pct` decay, the premium stop (`stop_pct`, or
-`stop_pct_expiry` on expiry day), the breakeven stop, the target. The first snapshot at or after the time exit closes
-it (15:10 live, else the 15:30 close snapshot, else the last one seen).
+The replay starts from the trade's real entry (`bought.entry`, `hedge.entry` when the hedge was on, `entry` = the net
+paid, `qty`, `opened_at`) and steps through the `options_chain_snap` rows of that day (kinds live / bias / close, the
+trade's expiry, ts order) for the legs: mid = (bid + ask) / 2 when both are there, else the last price. On each snapshot
+before the time exit the rule is applied as the book does it (`book.price_exit`): the premium stop (-stop_pct %), to
+cost at +be_after_pct % then the trail, the target (+target_pct %), the time stop. The first snapshot at or after the
+time exit closes it (15:10 live, else the 15:30 close snapshot, else the last one seen).
 
 VWAP exits: the snapshots carry no VWAP path, so a VWAP exit is never invented. When the real trade ended on a VWAP stop
 and the rule has VWAP on, the replay exits at that real time at the real fills (the real decision); with VWAP off it
 ignores that exit and keeps stepping. After a real price stop no VWAP is known any more, so the replay goes on without it.
-The afternoon pair's rows (kind "afternoon": one row per side, linked by `pair`) replay like any spread with VWAP off
-under every rule (the pair is non-directional and never had a VWAP exit).
-Exit fills as the book: buy the sold leg back at mid + 1, sell the hedge at mid - 1; charges via the book's `charges()`.
+Rows of the old credit-spread book (`sold` / `credit`) are kept in the table but not replayed (listed as skipped).
+Exit fills as the book: sell the bought leg at mid - 1, buy the hedge back at mid + 1; charges via the book's `charges()`.
 Paper only; nothing here trades."""
 
 import json
@@ -23,29 +22,27 @@ from typing import Optional
 from backend.config import IST, AppConfig
 from backend.database.models import get_db
 from backend.options import bias as bs
-from backend.options.book import charges
+from backend.options.book import charges, price_exit, strikes_of
 from backend.timefmt import ampm
 
 KINDS = ("live", "bias", "close")
 THIN_GAP_MIN = 30                       # a gap over this many minutes between two snapshots used = "thin" coverage
-WHY = {"premium stop": "premium", "breakeven stop": "breakeven", "target": "target", "vwap stop": "vwap", "time exit": "time"}
+WHY = {"premium stop": "premium", "trail stop": "trail", "time stop": "time_stop", "target": "target", "vwap stop": "vwap", "time exit": "time"}
+EXIT_KEYS = ("premium", "trail", "target", "time_stop", "vwap", "time")
 NOTE = "replayed from the 5-minute chain snapshots · VWAP exits kept at their real time, never invented · paper only"
 
 
-def times_x(stop_pct: float) -> str:
-    """'2×' from stop_pct 100, '1.5×' from 50."""
-    return f"{1 + float(stop_pct) / 100:g}×"
+def label(stop_pct: float, target_pct: float, vwap: bool) -> str:
+    """'−25 % / +50 % + VWAP' · '−20 % / +40 % only'."""
+    return f"−{float(stop_pct):g} % / +{float(target_pct):g} %" + (" + VWAP" if vwap else " only")
 
 
 def rules(config: AppConfig) -> list[dict]:
     """The rules compared: today's saved settings first, then the fixed alternatives."""
     c = config.options
-    asis = {"key": "asis", "label": f"as is · {times_x(c.stop_pct)}{' + VWAP' if c.vwap_exit else ' only'}", "stop_pct": float(c.stop_pct),
-            "stop_pct_expiry": float(c.stop_pct_expiry), "vwap": bool(c.vwap_exit), "actual": True}
-    return [asis,
-            {"key": "x2", "label": "2× only", "stop_pct": 100.0, "stop_pct_expiry": 70.0, "vwap": False},
-            {"key": "x2_vwap", "label": "2× + VWAP", "stop_pct": 100.0, "stop_pct_expiry": 70.0, "vwap": True},
-            {"key": "x15", "label": "1.5× only", "stop_pct": 50.0, "stop_pct_expiry": 35.0, "vwap": False}]
+    alt = lambda key, sp, tp, vw: {"key": key, "label": label(sp, tp, vw), "stop_pct": sp, "target_pct": tp, "vwap": vw}
+    return [{**alt("asis", float(c.stop_pct), float(c.target_pct), bool(c.vwap_exit)), "label": "as is · " + label(c.stop_pct, c.target_pct, c.vwap_exit), "actual": True},
+            alt("s25", 25.0, 50.0, False), alt("s30_vwap", 30.0, 60.0, True), alt("s20", 20.0, 40.0, False)]
 
 
 def _mid(r: dict) -> Optional[float]:
@@ -79,17 +76,18 @@ def _closed(t: dict) -> Optional[datetime]:
 
 
 def path(t: dict) -> list[dict]:
-    """The legs' mids on the trade's day after its entry: [{ts, at (datetime), sold, hedge}] in ts order (a snapshot
-    without both legs is left out)."""
-    s, h = t["sold"], t["hedge"]
+    """The legs' mids on the trade's day after its entry: [{ts, at (datetime), bought, hedge}] in ts order (a snapshot
+    without every leg is left out; hedge 0.0 when the hedge was off)."""
+    b, h = t["bought"], t.get("hedge")
+    ks = [b["strike"]] + ([h["strike"]] if h else [])
     with get_db() as conn:
         rows = conn.execute(f"SELECT ts, strike, type, ltp, bid, ask FROM options_chain_snap WHERE day = ? AND expiry = ? AND kind IN ({','.join('?' * len(KINDS))}) "
-                            "AND type = ? AND strike IN (?, ?) ORDER BY ts, id", (t["day"], t["expiry"], *KINDS, s["type"], s["strike"], h["strike"])).fetchall()
+                            f"AND type = ? AND strike IN ({','.join('?' * len(ks))}) ORDER BY ts, id", (t["day"], t["expiry"], *KINDS, b["type"], *ks)).fetchall()
     by: dict[str, dict] = {}
     for r in rows:
         r = dict(r)
         k = by.setdefault(r["ts"], {})
-        leg = "sold" if r["strike"] == s["strike"] else "hedge"
+        leg = "bought" if r["strike"] == b["strike"] else "hedge"
         if leg not in k:                                        # the first row of a ts wins (the exit minute is snapped twice)
             m = _mid(r)
             if m is not None:
@@ -99,59 +97,53 @@ def path(t: dict) -> list[dict]:
     for ts in sorted(by):
         k = by[ts]
         at = _dt(ts)
-        if "sold" in k and "hedge" in k and (opened is None or at > opened):
-            out.append({"ts": ts, "at": at, "sold": k["sold"], "hedge": k["hedge"]})
+        if "bought" in k and (not h or "hedge" in k) and (opened is None or at > opened):
+            out.append({"ts": ts, "at": at, "bought": k["bought"], "hedge": k.get("hedge", 0.0)})
     return out
 
 
-def _net(t: dict, sold_px: float, hedge_px: float) -> float:
-    qty = int(t["qty"])
-    ch_in = charges(t["sold"]["entry"] * qty, sell=True) + charges(t["hedge"]["entry"] * qty, sell=False)
-    ch_out = charges(sold_px * qty, sell=False) + charges(hedge_px * qty, sell=True)
-    return round((t["credit"] - round(sold_px - hedge_px, 2)) * qty - ch_in - ch_out, 2)
+def _net(t: dict, b_px: float, h_px: Optional[float]) -> float:
+    qty, h = int(t["qty"]), t.get("hedge")
+    ch_in = charges(t["bought"]["entry"] * qty, sell=False) + (charges(h["entry"] * qty, sell=True) if h else 0.0)
+    ch_out = charges(b_px * qty, sell=True) + (charges(h_px * qty, sell=False) if h else 0.0)
+    return round((round(b_px - (h_px or 0.0), 2) - float(t["entry"])) * qty - ch_in - ch_out, 2)
 
 
 def replay(t: dict, snaps: list[dict], rule: dict, config: AppConfig) -> dict:
-    """One trade under one rule: {why, net, exit_t, thin}. `why` is premium / breakeven / target / vwap / time."""
+    """One trade under one rule: {why, net, exit_t, thin}. `why` is premium / trail / target / time_stop / vwap / time."""
     c = config.options
-    sold_in, credit = float(t["sold"]["entry"]), float(t["credit"])
-    expiry_day = (t.get("sessions") or 0) == 0 if t.get("sessions") is not None else False
-    pct = rule["stop_pct_expiry"] if expiry_day else rule["stop_pct"]
-    stop = round(sold_in * (1 + pct / 100), 2)
-    be_at = round(sold_in * (1 - c.be_after_pct / 100), 2)
-    target = round(credit * (1 - c.target_pct / 100), 2)
+    entry, hedged = float(t["entry"]), bool(t.get("hedge"))
+    o = {"entry": entry, "high": entry, "be_active": False, "gained": False, "trail_pts": float(c.trail_pts), "time_stop_min": int(c.time_stop_min),
+         "stop_premium": round(entry * (1 - rule["stop_pct"] / 100), 2), "be_at": round(entry * (1 + c.be_after_pct / 100), 2),
+         "target_value": round(entry * (1 + rule["target_pct"] / 100), 2), "time_stop_at": round(entry * (1 + c.time_stop_gain_pct / 100), 2)}
     t_exit = bs.hm(c.time_exit)
-    vwap_on = rule["vwap"] and t.get("kind") != "afternoon"         # the afternoon pair never has a VWAP exit
-    real_vwap = vwap_on and t.get("why") == "vwap stop" and _closed(t) is not None and t["sold"].get("exit") is not None
+    opened = _opened(t)
+    real_vwap = rule["vwap"] and t.get("why") == "vwap stop" and _closed(t) is not None and t["bought"].get("exit") is not None
     vwap_at = _closed(t) if real_vwap else None
-    be, last_at, gap, last = False, _opened(t), 0.0, None
+    last_at, gap, last = opened, 0.0, None
+    real = lambda: {"why": "vwap", "net": _net(t, float(t["bought"]["exit"]), float(t["hedge"]["exit"]) if hedged else None), "exit_t": ampm(vwap_at), "thin": gap > THIN_GAP_MIN}
 
-    def done(why, sold_mid, hedge_mid, at):
-        sold_px, hedge_px = round(sold_mid + 1.0, 2), round(max(0.05, hedge_mid - 1.0), 2)
-        return {"why": why, "net": _net(t, sold_px, hedge_px), "exit_t": ampm(at), "thin": gap > THIN_GAP_MIN}
+    def done(why, p):
+        b_px = round(max(0.05, p["bought"] - 1.0), 2)
+        return {"why": why, "net": _net(t, b_px, round(p["hedge"] + 1.0, 2) if hedged else None), "exit_t": ampm(p["at"]), "thin": gap > THIN_GAP_MIN}
 
     for p in snaps:
         if vwap_at is not None and p["at"] > vwap_at:           # the real VWAP decision, at its real time and fills
-            return {"why": "vwap", "net": _net(t, float(t["sold"]["exit"]), float(t["hedge"]["exit"])), "exit_t": ampm(vwap_at), "thin": gap > THIN_GAP_MIN}
+            return real()
         if last_at is not None:
             gap = max(gap, (p["at"] - last_at).total_seconds() / 60)
         last_at, last = p["at"], p
         if p["at"].time() >= t_exit:
-            return done("time", p["sold"], p["hedge"], p["at"])
-        value = p["sold"] - p["hedge"]
-        if p["sold"] <= be_at:
-            be = True
-        if p["sold"] >= stop:
-            return done("premium", p["sold"], p["hedge"], p["at"])
-        if be and value >= credit:
-            return done("breakeven", p["sold"], p["hedge"], p["at"])
-        if value <= target:
-            return done("target", p["sold"], p["hedge"], p["at"])
+            return done("time", p)
+        minutes = (p["at"] - opened).total_seconds() / 60 if opened else 0.0
+        why = price_exit(o, p["bought"] - p["hedge"], minutes)
+        if why:
+            return done(WHY[why], p)
     if vwap_at is not None:
-        return {"why": "vwap", "net": _net(t, float(t["sold"]["exit"]), float(t["hedge"]["exit"])), "exit_t": ampm(vwap_at), "thin": gap > THIN_GAP_MIN}
+        return real()
     if last is None:
         return {"why": None, "net": None, "exit_t": None, "thin": True}
-    r = done("time", last["sold"], last["hedge"], last["at"])     # the snapshots ran out before the time exit: the last one seen
+    r = done("time", last)                                     # the snapshots ran out before the time exit: the last one seen
     r["thin"] = True
     return r
 
@@ -175,12 +167,15 @@ def report(config: AppConfig, days: int = 60, today: Optional[date] = None) -> d
     per, sums = [], {r["key"]: [] for r in rs}
     skipped = thin = 0
     for t in trades:
-        row = {"id": t["id"], "day": t["day"], "bias": t.get("bias"), "kind": t.get("kind") or "first", "pair": t.get("pair"), "strikes": None, "actual": {"why": WHY.get(t.get("why"), t.get("why")), "label": t.get("label") or t.get("why"),
+        row = {"id": t["id"], "day": t["day"], "bias": t.get("bias"), "kind": t.get("kind") or "first", "strikes": None, "actual": {"why": WHY.get(t.get("why"), t.get("why")), "label": t.get("label") or t.get("why"),
                "net": round(float(t.get("net") or 0.0), 2)}, "by_rule": {}, "skipped": None, "thin": False}
-        if not (t.get("sold") and t.get("hedge") and t.get("qty") and t.get("credit") is not None and t.get("expiry")):
+        if t.get("sold") and not t.get("bought"):
+            row["skipped"] = "credit spread (the old book)"
+            row["strikes"] = strikes_of(t)
+        elif not (t.get("bought") and t.get("qty") and t.get("entry") is not None and t.get("expiry")):
             row["skipped"] = "no legs recorded"
         else:
-            row["strikes"] = f"{t['sold']['strike']:,.0f} {t['sold']['type']} / {t['hedge']['strike']:,.0f} {t['hedge']['type']}"
+            row["strikes"] = strikes_of(t)
             snaps = path(t)
             if not snaps:
                 row["skipped"] = "no snapshots that day"
@@ -197,13 +192,13 @@ def report(config: AppConfig, days: int = 60, today: Optional[date] = None) -> d
     for r in rs:
         xs = [x for x in sums[r["key"]] if x["net"] is not None]
         nets = [x["net"] for x in xs]
-        out_rules.append({"key": r["key"], "label": r["label"], "stop_pct": r["stop_pct"], "stop_pct_expiry": r["stop_pct_expiry"], "vwap": r["vwap"],
+        out_rules.append({"key": r["key"], "label": r["label"], "stop_pct": r["stop_pct"], "target_pct": r["target_pct"], "vwap": r["vwap"],
                           "actual": bool(r.get("actual")), "trades": len(xs), "won": sum(1 for n in nets if n > 0), "net": round(sum(nets), 2),
                           "avg": round(sum(nets) / len(nets), 2) if nets else None, "worst": round(min(nets), 2) if nets else None,
-                          "exits": {k: sum(1 for x in xs if x["why"] == k) for k in ("premium", "breakeven", "target", "vwap", "time")}})
+                          "exits": {k: sum(1 for x in xs if x["why"] == k) for k in EXIT_KEYS}})
     used = len(trades) - skipped
-    note = NOTE + (f" · {skipped} trade{'s' if skipped != 1 else ''} skipped (no snapshots that day or no legs)" if skipped else "") \
-        + (f" · {thin} with thin snapshots (a gap over {THIN_GAP_MIN} min: after a real stop only the bias snapshots to 11:00 AM and the close remain)" if thin else "")
+    note = NOTE + (f" · {skipped} trade{'s' if skipped != 1 else ''} skipped (no snapshots that day, no legs, or an old credit spread)" if skipped else "") \
+        + (f" · {thin} with thin snapshots (a gap over {THIN_GAP_MIN} min: after a real stop only the 5-minute bias snapshots and the close remain)" if thin else "")
     return {"from": since, "to": today.isoformat(), "days": int(days), "trades": len(trades), "replayed": used, "skipped": skipped,
             "snapshots_ok": used - thin, "thin": thin, "rules": out_rules, "per_trade": list(reversed(per)), "note": note,
             "time_exit": ampm(config.options.time_exit)}

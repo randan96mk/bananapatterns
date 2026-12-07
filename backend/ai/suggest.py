@@ -308,8 +308,8 @@ def _hold_options_candidates(config: AppConfig, day: str, tomorrow: str) -> list
         return []
     return [{"kind": "hold_options", "symbol": "NIFTY", "book": "options", "title": "Hold the options book tomorrow", "evidence": ev,
              "action": {"label": "Hold options tomorrow", "path": "POST /api/options/hold", "args": {},
-                        "confirm_text": "No new options spreads tomorrow? An open spread keeps its exits; the switch stays as it is."},
-             "confidence": "medium", "expires_at": _at(tomorrow, config.options.window_end), "note_id": None, "value": None, "for_day": tomorrow}]
+                        "confirm_text": "No new options entries tomorrow? An open position keeps its exits; the switch stays as it is."},
+             "confidence": "medium", "expires_at": _at(tomorrow, config.options.time_exit), "note_id": None, "value": None, "for_day": tomorrow}]
 
 
 def candidates(config: AppConfig, now: Optional[datetime] = None) -> list[dict]:

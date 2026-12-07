@@ -404,61 +404,62 @@ def check_ai_times(sec: "AIConfig") -> None:
             raise ValueError(f"time {getattr(sec, f)!r} must be HH:MM")
 
 
-OPTIONS_TIMES = ("window_start", "window_end", "time_exit", "reentry_until", "afternoon_time")
+OPTIONS_TIMES = ("window_start", "time_exit")
 
 
 def check_options_times(sec: "OptionsConfig") -> None:
     """🧩 The options book's clock keys are HH:MM (24-hour inside; the pages show them 12-hour); the VWAP stop's closes
-    at least 1, its margin at least 0."""
+    at least 1, its margin at least 0; the exit percentages and points 0 or more."""
     if int(sec.vwap_stop_closes) < 1:
         raise ValueError("vwap_stop_closes must be at least 1")
     if float(sec.vwap_stop_margin_pts) < 0:
         raise ValueError("vwap_stop_margin_pts must be 0 or more")
+    for f in ("stop_pct", "be_after_pct", "trail_pts", "target_pct", "time_stop_min", "time_stop_gain_pct", "hedge_points"):
+        if float(getattr(sec, f)) < 0:
+            raise ValueError(f"{f} must be 0 or more")
     for f in OPTIONS_TIMES:
         h, _, m = str(getattr(sec, f)).partition(":")
         if not (h.isdigit() and m.isdigit() and 0 <= int(h) < 24 and 0 <= int(m) < 60):
             raise ValueError(f"{f} {getattr(sec, f)!r} must be HH:MM")
 
 
+# 🧩 the exit keys whose meaning changed with the switch from credit spreads to option buying: a config saved before it
+# gets these defaults once (load_config, migrated.options_buy); the removed spread keys are simply ignored on load
+OPTIONS_BUY_RESET = ("stop_pct", "be_after_pct", "target_pct", "hedge_points")
+
+
 @dataclass
 class OptionsConfig:
-    """🧩 NIFTY weekly options book (paper only): a credit spread sold on the opening-range bias, confirmed by the option
-    chain. The Real switch exists but cannot be turned on (no webhook yet: the API answers 400 "not wired")."""
+    """🧩 NIFTY weekly options book (paper only): directional option BUYING on the opening-range bias, confirmed by the
+    option chain: bullish = buy the ATM CE, bearish = buy the ATM PE (the hedge switch also sells one further out). The
+    Real switch exists but cannot be turned on (no webhook yet: the API answers 400 "not wired")."""
     capital: float = 300000.0              # the options book's own capital (deposits like the other books)
     capital_per_lot: float = 150000.0      # size: 1 lot per this much capital ...
     max_lots: int = 2                      # ... at most this many lots
-    hedge_points: int = 250                # the bought leg this many points further out (200 when its premium < Rs 2)
-    max_delta: float = 0.30                # the sold strike: the first with |delta| at most this
-    min_premium: float = 20.0              # the sold premium must be at least this (else one strike nearer, delta 0.35 at most)
-    otm_pct: float = 1.0                   # the sold strike: at least this % out of the money (50-strike grid)
-    stop_pct: float = 100.0                # stop when the sold premium rises this % over the entry (100 = 2x) ...
-    stop_pct_expiry: float = 70.0          # ... this on expiry day (70 = 1.7x)
-    vwap_exit: bool = True                 # the VWAP exit: 5-minute closes back through VWAP against the bias close the spread ...
+    hedge: bool = False                    # off = a plain buy; on = also SELL the same type hedge_points further out
+    hedge_points: int = 200                # the sold hedge this many points further out of the money
+    stop_pct: float = 25.0                 # stop when the premium (hedge on: the pair's value) falls this % under the entry
+    be_after_pct: float = 25.0             # at +this % the stop moves to cost, then trails ...
+    trail_pts: float = 20.0                # ... this many premium points under the highest value seen
+    target_pct: float = 50.0               # target: the premium (the pair's value) up this % over the entry
+    time_stop_min: int = 30                # time stop: not up time_stop_gain_pct % within this many minutes -> exit
+    time_stop_gain_pct: float = 10.0
+    vwap_exit: bool = True                 # the VWAP exit: 5-minute closes back through VWAP against the bias close it ...
     vwap_stop_closes: int = 2              # ... this many in a row (1 = the first close through) ...
     vwap_stop_margin_pts: float = 10.0     # ... or one close through it by at least this many NIFTY points (0 = off)
-    be_after_pct: float = 40.0             # after the sold premium has decayed this %, the stop becomes breakeven
-    target_pct: float = 60.0               # target: the spread's value down this % from the entry credit
     time_exit: str = "15:10"               # the time exit (a hard exit at 15:20 if it failed; nothing is held overnight)
-    window_start: str = "09:45"            # the bias is looked for on 5-minute closes from ...
-    window_end: str = "11:00"              # ... to this; no break by then = no trade today
-    max_trades_day: int = 3                # trades a day at most (re-entries and the afternoon pair count; the pair = 1)
-    # 🧩 more entries (paper): each its own switch on the Options page
+    window_start: str = "09:45"            # the bias is looked for on 5-minute closes from here until time_exit
+    max_trades_day: int = 3                # trades a day at most (re-entries count)
     reentry_same_bias: bool = True         # after a stop: once per bias, the SAME bias again on a close back over range + VWAP
-    reentry_late: bool = True              # re-entries (same or flipped bias) until reentry_until instead of window_end
-    reentry_until: str = "13:00"           # ... to here (first entries keep window_end)
-    afternoon_sell: bool = True            # at afternoon_time on a quiet day: a call spread above + a put spread below
-    afternoon_time: str = "13:30"          # when the afternoon pair is looked at (once a day, flat only)
-    afternoon_max_range_pct: float = 0.6   # ... only when the day's range so far is at most this % of spot
     daily_loss_pct: float = 1.5            # no new entries once the day's realised + open loss reaches this % of capital
     vix_half: float = 20.0                 # India VIX over this halves the size (1 lot at least)
     pcr_bull: float = 1.1                  # chain score: PCR over this confirms a bullish bias ...
     pcr_bear: float = 0.9                  # ... under this a bearish one (over 1.5 / under 0.6 = crowded, size halves)
     max_gap_pct: float = 1.0               # no entry when the open gapped more than this % from the previous close
-    margin_per_lot: float = 52000.0        # the margin estimate shown per lot
     event_days: str = ""                   # comma-separated ISO dates with no entries (RBI policy, budget, ...)
     paper: bool = True                     # the paper book runs
     real: bool = False                     # the Real switch: cannot be set (no webhook yet)
-    enabled: bool = True                   # the enable switch (off: no new entries; an open spread still exits)
+    enabled: bool = True                   # the enable switch (off: no new entries; an open position still exits)
 
 
 @dataclass
@@ -1129,4 +1130,11 @@ def load_config(config: AppConfig | None = None) -> AppConfig:
                 config.options.max_trades_day = 3
                 set_setting(conn, "config.options", json.dumps(asdict(config.options)))
             set_setting(conn, "migrated.options_entries", "1")
+        if not get_setting(conn, "migrated.options_buy"):       # once: 🧩 option buying: the spread-era exit values go
+            if get_setting(conn, "config.options"):
+                fresh = OptionsConfig()
+                for k in OPTIONS_BUY_RESET:
+                    setattr(config.options, k, getattr(fresh, k))
+                set_setting(conn, "config.options", json.dumps(asdict(config.options)))
+            set_setting(conn, "migrated.options_buy", "1")
     return config

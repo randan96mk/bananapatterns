@@ -72,11 +72,12 @@ def closed_today(day: str) -> list[dict]:
         if t.get("out") == day:
             out.append(_cash(t, "paper"))
     for t in _rows("options_trades", " WHERE day = ?", (day,)):
-        sold = t.get("sold") or {}
+        leg = t.get("bought") or t.get("sold") or {}            # a buy row, or a credit-spread row of before
+        buy = bool(t.get("bought"))
         out.append({"book": "options", "key": f"options:{t['id']}", "symbol": "NIFTY", "side": t.get("bias"), "qty": t.get("qty"),
-                    "entry": t.get("credit"), "exit": t.get("cost"), "net": t.get("net"), "why": t.get("why"), "label": t.get("label") or t.get("why"),
+                    "entry": t.get("entry") if buy else t.get("credit"), "exit": t.get("exit") if buy else t.get("cost"), "net": t.get("net"), "why": t.get("why"), "label": t.get("label") or t.get("why"),
                     "in": t.get("in"), "out": t.get("out"), "days": 0, "stop": None,
-                    "extra": {"bias": t.get("bias"), "score": t.get("score"), "strike": sold.get("strike"), "type": sold.get("type"),
+                    "extra": {"bias": t.get("bias"), "score": t.get("score"), "strike": leg.get("strike"), "type": leg.get("type"), "buy": buy,
                               "spot_in": t.get("spot_in"), "spot_out": t.get("spot_out"), "chain_line": t.get("chain_line"), "be_t": t.get("be_t")}})
     return out
 
@@ -200,10 +201,12 @@ def _recent_filings(symbol: str, day: str) -> list[dict]:
 def _trade_line(t: dict) -> str:
     if t["book"] == "options":
         x = t["extra"]
-        return (f"options spread: {x.get('bias')} bias, score {x.get('score')}, sold {x.get('strike'):,.0f} {x.get('type')}; credit {t['entry']}, "
-                f"bought back at {t['exit']}; ended: {t['label']} at {t['out']}; net {t['net']:+,.0f}"
+        head = (f"options buy: {x.get('bias')} bias, score {x.get('score')}, bought {x.get('strike'):,.0f} {x.get('type')} at {t['entry']}, sold at {t['exit']}"
+                if x.get("buy") else f"options spread: {x.get('bias')} bias, score {x.get('score')}, sold {x.get('strike'):,.0f} {x.get('type')}; credit {t['entry']}, "
+                f"bought back at {t['exit']}")
+        return (f"{head}; ended: {t['label']} at {t['out']}; net {t['net']:+,.0f}"
                 + (f"; spot {x['spot_in']:,.0f} -> {x['spot_out']:,.0f}" if x.get("spot_in") and x.get("spot_out") else "")
-                + (f"; breakeven stop active since {x['be_t']}" if x.get("be_t") else ""))
+                + (f"; {'stop at cost / trailing' if x.get('buy') else 'breakeven stop active'} since {x['be_t']}" if x.get("be_t") else ""))
     if t["book"] == "held":
         return f"held name; today: {t['label']}"
     side = f" {t['side']}" if t.get("side") and t["side"] != "long" else ""

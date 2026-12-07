@@ -115,7 +115,7 @@ function PositionsMap({ positions, onStock, view }) {
 
 // The card opens to the right of the pointer (to its left at the window's edge) and under the hovered row, or
 // above the row when there is no room below: never over the row under the pointer.
-const shortStrategy = (s) => (/E\+/.test(s || '') ? 'E+' : /spread/i.test(s || '') ? 'Opt' : s || '');
+const shortStrategy = (s) => (/E\+/.test(s || '') ? 'E+' : /spread|option buy/i.test(s || '') ? 'Opt' : s || '');
 function HoverCard({ p, at }) {
   const [c, setC] = useState(null);
   const ref = useRef(null);
@@ -296,9 +296,9 @@ export default function HomePage({ onGo, onStock }) {
         fact={D && D.names && D.pct_of_paper != null ? <>drift <Bar pct={Math.abs(D.pct_of_paper)} bad={D.diff < 0} ok={D.diff >= 0} /> <b className={cls(D.diff)}>{pct(D.pct_of_paper)}</b> of paper P&amp;L</> : <span className="muted">—</span>}
         title={D && D.names ? cardTip([`Real ${signed(D.real_pnl)} vs Paper E+ ${signed(D.paper_pnl)} on ${D.symbols.join(', ')}`, `difference ${signed(D.diff)}`, D.pct_of_paper != null && `${pct(D.pct_of_paper)} of the paper P&L`]) : 'What live execution costs: Real against Paper E+ on the names both books hold'} />}
       {A.options && <Card label={<>Options <span className="muted">· paper</span>{A.options.killed && <span className="down"> · killed</span>}</>} value={inr(A.options.value)} num={A.options.value} k={cls(A.options.net)} spark={A.options.spark} stale={stale} live={A.options.positions > 0}
-        sub={<><span className={cls(A.options.day_pnl)}>{sgn(A.options.day_pnl)}</span> today · {A.options.positions ? <>1 spread open · {F.options?.lots ?? A.options.lots} lot{(F.options?.lots ?? A.options.lots) === 1 ? '' : 's'}</> : F.options?.status === 'no_trade' ? 'no trade today' : 'no spread open'}</>}
+        sub={<><span className={cls(A.options.day_pnl)}>{sgn(A.options.day_pnl)}</span> today · {A.options.positions ? <>1 option open · {F.options?.lots ?? A.options.lots} lot{(F.options?.lots ?? A.options.lots) === 1 ? '' : 's'}</> : F.options?.status === 'no_trade' ? 'no trade today' : 'nothing open'}</>}
         fact={<>margin <Bar pct={A.options.margin_pct || 0} ok={(A.options.margin_pct || 0) < 50} /> <b>{Math.round(A.options.margin_pct || 0)}%</b> · {A.options.bias ? <span className={A.options.bias === 'BULLISH' ? 'up' : 'down'}>{A.options.bias === 'BULLISH' ? '↑ bullish' : '↓ bearish'}</span> : 'no bias'} · {pct(A.options.return)}</>}
-        title={cardTip(['Options · paper · NIFTY weekly credit spreads', A.options.positions ? `1 spread open · ${A.options.lots} lots` : 'no spread open', A.options.bias && `bias ${A.options.bias}`, `${pct(A.options.return)} since start`, `margin estimate ${Math.round(A.options.margin_pct || 0)}% of capital`])} onClick={() => onGo('options')} />}
+        title={cardTip(['Options · paper · NIFTY weekly option buying', A.options.positions ? `1 option open · ${A.options.lots} lots` : 'nothing open', A.options.bias && `bias ${A.options.bias}`, `${pct(A.options.return)} since start`, `premium at risk ${Math.round(A.options.margin_pct || 0)}% of capital`])} onClick={() => onGo('options')} />}
       {A.follow && A.follow.breakouts > 0 && <Card label="Follow (blind)" value={signed(A.follow.net)} num={A.follow.net} k={cls(A.follow.net)} sub={`${A.follow.breakouts} breakouts · won ${A.follow.win_rate ?? '—'}%`}
         fact={F.follow ? <><b>{F.follow.open}</b> open · <b className={cls(F.follow.open_pnl)}>{sgn(F.follow.open_pnl)}</b> · {F.follow.pending ?? 0} pending</> : <span className="muted">—</span>}
         title={cardTip([`${A.follow.breakouts} breakouts`, `won ${A.follow.win_rate ?? '—'}%`, `${inr(A.follow.per_position)} each`, F.follow && `${F.follow.open} open at ${signed(F.follow.open_pnl)}`, F.follow && `${F.follow.pending ?? 0} buys at the next open`, A.follow.as_of && `as of ${dayName(A.follow.as_of)}`])} />}
