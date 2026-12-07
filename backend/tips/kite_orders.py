@@ -1174,6 +1174,40 @@ def add_offer(h: dict) -> Optional[dict]:
     return dict(adds[0]) if adds else None
 
 
+def next_add(h: dict) -> Optional[dict]:
+    """📏 7 Dec: after an add fills, the channel's next add of the same post ("ADD MORE NEAR 675/650  2-2 LOTS": 650 after
+    675), else None. Only the adds that post split (one per level, `split`): never a second unrelated add (one add per
+    call stays the rule otherwise). The follow-up's queue (k["add_next"]) first, else the call's own split adds."""
+    k = kstate(h)
+    q = [x for x in (k.get("add_next") or []) if isinstance(x, dict) and x.get("level") is not None]
+    if q:
+        return q[0]
+    if isinstance(k.get("add_offer"), dict):
+        return None
+    done = [x for x in (k.get("adds_done") or []) + [k.get("add") or {}] if isinstance(x, dict) and x.get("level") is not None]
+    seen = {float(x["level"]) for x in done}
+    return next((dict(a) for a in (h.get("adds") or []) if isinstance(a, dict) and a.get("split") and a.get("level") is not None
+                 and float(a["level"]) not in seen), None)
+
+
+def chain_add(config, client, h: dict, now: datetime) -> Optional[str]:
+    """📏 7 Dec: the add just filled and the post named another: the filled add kept in k["adds_done"], the next offered
+    (auto, its own position, kite_follow_adds on: armed now through every check of add_block / add_size, so the total
+    stays inside kite_max_lots and the risk per trade; click: "Place add…" on the card). The line part, or None."""
+    k = kstate(h)
+    nxt = next_add(h)
+    if nxt is None or not isinstance(k.get("add"), dict) or k["add"].get("state") != "filled":
+        return None
+    k.setdefault("adds_done", []).append(k.pop("add"))
+    k["add_next"] = [x for x in (k.get("add_next") or []) if isinstance(x, dict) and x is not nxt and x != nxt]
+    k["add_offer"] = {key: nxt.get(key) for key in ("lots", "level", "cond", "text", "at", "split") if nxt.get(key) is not None}
+    txt = add_text(k["add_offer"])
+    if not getattr(config.tips, "kite_follow_adds", False):
+        return f"next: {txt} · {ADD_OFF}"
+    ad = auto_add(config, client, h, now, notify=False)
+    return f"next: {ad}" if ad else f"next: {txt} · Place add… on the card (your click) · reply add {h['id']}"
+
+
 def add_text(off: dict) -> str:
     """"channel adds 2 lots near 660 (after activation)"."""
     n = off.get("lots")
@@ -1744,6 +1778,9 @@ def _apply(config, client, h: dict, rs: list[dict], now: datetime) -> list[str]:
             continue
         if leg == "add":                                # 📏 the channel's add filled: the average, the stop's qty up
             text = f"{wpfx(h)}#{hid} " + _add_filled(config, client, h, float(fpx), fq, now)
+            nx = chain_add(config, client, h, now)      # 📏 7 Dec: the same post's next level, in turn
+            if nx:
+                text += f" · {nx}"
             _log(k, now, text.replace(f"{wpfx(h)}#{hid} ", "Kite: "))
             lines.append(text)
             continue
@@ -2596,7 +2633,7 @@ def hint_kite(config, h: dict) -> dict:
             "level_kind": entry_of(h).get("level_kind") if entry_of(h).get("mode") not in (None, "market") else None,
             "time_stop": (h.get("plan") or {}).get("time_stop"), "hold_to_expiry": bool((h.get("plan") or {}).get("hold_to_expiry")),
             "add": k.get("add"), "add_offer": add_offer(h), "add_why": k.get("add_why"), "follow_adds": bool(getattr(config.tips, "kite_follow_adds", False)),
-            "add_text": add_text(add_offer(h)) if add_offer(h) else None, "avg": k.get("entry_px") if isinstance(k.get("add"), dict) and k["add"].get("state") == "filled" else None}
+            "add_text": add_text(add_offer(h)) if add_offer(h) else None, "avg": k.get("entry_px") if (isinstance(k.get("add"), dict) and k["add"].get("state") == "filled") or k.get("adds_done") else None}
 
 
 def auto_tag(config, h: dict) -> Optional[dict]:

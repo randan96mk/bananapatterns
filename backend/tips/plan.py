@@ -552,6 +552,26 @@ def add_of(text: str, side: Optional[str] = None) -> Optional[dict]:
     return None
 
 
+def adds_of(text: str, side: Optional[str] = None) -> list:
+    """📏 7 Dec: the adds a post names, one per level. "ADD MORE NEAR 675/650\n2-2 LOTS" (two levels split by "/" and the
+    "N-N lots" form) -> [{lots 2, level 675}, {lots 2, level 650}] (the order a BUY fills in: the higher level first; a
+    SELL: the lower), each marked split. Anything else -> [add_of(...)] as before (a single level, a zone "620-625", "add 2
+    lots near 675/650" without the N-N form), or [] when the post names no add."""
+    a = add_of(text, side)
+    if not a:
+        return []
+    low = (text or "").lower()
+    m = ADD_LEVEL_RE.search(low)
+    p = PAIR_LOTS_RE.search(low)
+    if a.get("level_lo") is None or not m or not m.group(4) or not p or "/" not in low[m.end(3):m.start(4)]:
+        return [a]
+    n = int(p.group(1))
+    if n < 1:
+        return [a]
+    lv = sorted({_val(m.group(3)), _val(m.group(4))}, reverse=side != "SELL")
+    return [{"lots": n, "level": x, "cond": a.get("cond"), "split": True} for x in lv]
+
+
 def size_of(text: str) -> Optional[dict]:
     """A follow-up's size: "buy 2 lots here" / "2 lots here" -> {active, lots 2}; "2-2 lots" / "3 lots" -> {size, lots}."""
     low = (text or "").lower().strip()
@@ -656,7 +676,10 @@ def followup_action(text: str) -> dict:
     ad = add_of(low)
     if ad:                                              # "add more near 440": logged; acted on only with kite_follow_adds
         out = {"action": "add", "lots": ad["lots"], "level": ad["level"], "cond": ad["cond"]}
-        if ad.get("level_lo") is not None:              # 📏 a range add: its bounds ride along (keep_add picks the side's end)
+        both = adds_of(low)
+        if len(both) > 1:                               # 📏 7 Dec: "ADD MORE NEAR 675/650  2-2 LOTS": two adds, one per level
+            out.update(lots=both[0]["lots"], level=both[0]["level"], adds=both)
+        elif ad.get("level_lo") is not None:            # 📏 a range add: its bounds ride along (keep_add picks the side's end)
             out.update(level_lo=ad["level_lo"], level_hi=ad["level_hi"])
         lead = SIZE_RE.match(low.split("\n", 1)[0]) if "\n" in low.strip() else None
         if lead and not ADD_ANY_RE.search(low.split("\n", 1)[0]):     # 📏 "2 lots\n\nAdd 2 lots near 700 …": the size, then the add

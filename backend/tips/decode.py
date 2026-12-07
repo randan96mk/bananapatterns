@@ -44,7 +44,8 @@ FIELDS = ("symbol", "side", "instrument", "strike", "opt_type", "expiry", "entry
 DONE_WORDS = re.compile(r"\b(done|hit|booked|reached|achieved|triggered|gone|went|made|became)\b", re.I)
 SL_RE = re.compile(r"\b(stop\s*loss|stoploss|sl|stop)\b\s*[-:=]?\s*", re.I)
 TGT_RE = re.compile(r"\b(targets?|tgts?|tg)\b\s*[-:=]?\s*", re.I)
-ENTRY_RE = re.compile(r"\b(above|abv|below|near|around|at|cmp|from)\b\s*(?:rs\.?\s*)?" + NUM +
+ABOVE_WORDS = ("above", "abv", "abb", "ab")         # 7 Dec: "ABB 700++" / "ab 700": the channel's short forms of "above"
+ENTRY_RE = re.compile(r"\b(above|abv|abb|ab|below|near|around|at|cmp|from)\b\s*(?:rs\.?\s*)?" + NUM +
                       r"(?:\s*(?:-|–|to|and|/)\s*" + NUM + r")?|@\s*" + NUM, re.I)
 BARE_RE = re.compile(r"[ \t]*[:\-–]?[ \t]*(\d+(?:\.\d+)?)(?:[ \t]*(?:-|–|to)[ \t]*(\d+(?:\.\d+)?))?(?![\d.])(?![ \t]*(?:lots?|qty|quantity|%|x\b|times))", re.I)
 STRIKE_RE = re.compile(r"(?<![\d.])(\d{3,6}(?:\.\d+)?)\s*(?:([a-z]+)\s+)?(ce|pe|call|put)\b|(?<![\d.])(\d{3,6})(c|p)\b", re.I)
@@ -53,8 +54,8 @@ STRIKE_RE = re.compile(r"(?<![\d.])(\d{3,6}(?:\.\d+)?)\s*(?:([a-z]+)\s+)?(ce|pe|
 STRIKE_BANDS = (("NIFTY", 18000, 32000), ("BANKNIFTY", 44000, 68000), ("SENSEX", 70000, 98000))   # bands, Nov 2026 levels
 INDEX_LEVELS = {"NIFTY": 25900, "BANKNIFTY": 58000, "FINNIFTY": 27500, "MIDCPNIFTY": 13500, "SENSEX": 84500, "BANKEX": 63000}   # ~Nov 2026
 IDX_WORDS = r"(?:spot|index|nifty(?:\s*50)?|bank\s*nifty|banknifty|nifty\s*bank|sensex|bankex|fin\s*nifty|finnifty|midcp\s*nifty|midcpnifty|bnf)"
-SPOT_LEVEL_RE = re.compile(r"\b" + IDX_WORDS + r"\s*(?:is\s*|trades?\s*|sustains?\s*|closes?\s*)?(above|abv|below|crosses|cross|crossing)\s*(?:the\s*)?"
-                           r"(\d{4,6}(?:\.\d+)?)|\b(above|abv|below)\s*(\d{4,6}(?:\.\d+)?)\s*(?:spot|index|level\s*(?:on|in)\s*(?:spot|index))\b", re.I)
+SPOT_LEVEL_RE = re.compile(r"\b" + IDX_WORDS + r"\s*(?:is\s*|trades?\s*|sustains?\s*|closes?\s*)?(above|abv|abb|below|crosses|cross|crossing)\s*(?:the\s*)?"
+                           r"(\d{4,6}(?:\.\d+)?)|\b(above|abv|abb|below)\s*(\d{4,6}(?:\.\d+)?)\s*(?:spot|index|level\s*(?:on|in)\s*(?:spot|index))\b", re.I)
 WAIT_RE = re.compile(r"\bwait\s*for\s*(?:the\s*|our\s*)?(?:activation|conditional\s*buy|confirmation|activ)|\bdo\s*n'?o?t\s*enter\s*now|\bdon'?t\s*enter\s*now|"
                      r"\bdont\s*enter\s*now", re.I)
 ADD_RE = re.compile(r"^\W*add\b|\badd\s+(?:more|\d+\s*(?:-\s*\d+\s*)?lots?)\b", re.I)
@@ -69,7 +70,7 @@ def level_kind(text: str, lo: float, strike: Optional[float] = None, symbol: Opt
         return "premium"
     v = float(lo)
     num = re.escape(str(_num(str(lo))))
-    if re.search(r"\b" + IDX_WORDS + r"\s*(?:is\s*|trades?\s*|sustains?\s*|closes?\s*)?(?:above|abv|below|crosses|cross|crossing|near|at)\s*(?:the\s*)?" + num + r"(?![\d.])", text, re.I) \
+    if re.search(r"\b" + IDX_WORDS + r"\s*(?:is\s*|trades?\s*|sustains?\s*|closes?\s*)?(?:above|abv|abb|below|crosses|cross|crossing|near|at)\s*(?:the\s*)?" + num + r"(?![\d.])", text, re.I) \
             or re.search(r"(?<![\d.])" + num + r"\s*(?:spot|index)\b", text, re.I):
         return "spot"
     ref = float(strike) if strike else (INDEX_LEVELS.get(symbol or "") or None)
@@ -205,11 +206,11 @@ def _series(text: str, posted: date) -> Optional[str]:
 def _adds(text: str, posted: date, side: Optional[str] = None) -> Optional[list]:
     """The call's own add ("ADD MORE NEAR 125", "Add 2 lots near 660 if comes after activation"): [{lots, level, cond,
     at}] (logged on the card; acted on only with tips.kite_follow_adds), or None. A range add: the side's end (add_of)."""
-    from backend.tips.plan import add_of
-    a = add_of(text, side)
-    if not a or a.get("level") is None:
+    from backend.tips.plan import adds_of
+    got = [a for a in adds_of(text, side) if a.get("level") is not None]     # 📏 7 Dec: "675/650 2-2 lots": one per level
+    if not got:
         return None
-    return [{**a, "at": posted.isoformat()}]
+    return [{**a, "at": posted.isoformat()} for a in got]
 
 
 def _stop(seg: Optional[str], side: Optional[str], opt_type: Optional[str]) -> dict:
@@ -304,7 +305,7 @@ def _entry(text: str, after: int, strike: Optional[float]) -> dict:
             if b > a * 1.6 or b == a:
                 hi, a, b = None, lo, lo
             lo, hi = a, b
-        if word in ("above", "abv"):
+        if word in ABOVE_WORDS:
             return {"mode": "above", "lo": lo, "hi": lo, "when_comes": when}
         if word == "below":
             return {"mode": "below", "lo": lo, "hi": lo, "when_comes": when}
@@ -315,16 +316,32 @@ def _entry(text: str, after: int, strike: Optional[float]) -> dict:
 
 
 _RANGE = NUM + r"(?:\s*(?:-|–|to|/)\s*" + NUM + r")?"
-LEVEL_ONLY_RE = re.compile(r"\s*(?:(above|abv|below|near|around|at)\s*(?:rs\.?\s*)?" + _RANGE + r"|" + _RANGE +
-                           r"\s*(above|abv|below|near))\s*(?:\+|\bonly\b|\bnow\b)*[\s.!+*]*", re.I)
+LEVEL_ONLY_RE = re.compile(r"\s*(?:(above|abv|abb|ab|below|near|around|at)\s*(?:rs\.?\s*)?" + _RANGE + r"|" + _RANGE +
+                           r"\s*(above|abv|abb|below|near))\s*(?:\+|\bonly\b|\bnow\b)*[\s.!+*]*", re.I)
+
+
+LEVEL_LOTS_RE = re.compile(r"\s*(?:[/,|]|\band\b|\n)\s*(\d{1,2})\s*(?:-\s*\d{1,2}\s*)?lots?\W*$", re.I)
 
 
 def level_of(text: str) -> Optional[dict]:
     """A post that is ONLY an entry phrase ("ABOVE 272", "abv 272", "272 above", "near 520/30", "below 410"): {word,
-    mode above|below|at|zone, lo, hi}, else None (the channel's correction of a level it just posted, 27 Nov)."""
-    m = LEVEL_ONLY_RE.fullmatch((text or "").strip())
+    mode above|below|at|zone, lo, hi}, else None (the channel's correction of a level it just posted, 27 Nov). 7 Dec:
+    a size after it ("ABOVE 700 / 2 LOTS", "above 700\n2 lots") adds lots N (the level and the size both corrected)."""
+    t = (text or "").strip()
+    sz = LEVEL_LOTS_RE.search(t)
+    lots = int(sz.group(1)) if sz and sz.start() > 0 and int(sz.group(1)) > 0 else None
+    if lots:
+        t = t[:sz.start()]
+    m = LEVEL_ONLY_RE.fullmatch(t)
     if not m:
         return None
+    out = _level_dict(m)
+    if out and lots:
+        out["lots"] = lots
+    return out
+
+
+def _level_dict(m: re.Match) -> Optional[dict]:
     word = (m.group(1) or m.group(6) or "").lower()
     lo = _num(m.group(2) or m.group(4))
     hi = _num(m.group(3) or m.group(5)) if (m.group(3) or m.group(5)) else None
@@ -334,7 +351,7 @@ def level_of(text: str) -> Optional[dict]:
         hi = _expand(lo, hi)
         a, b = min(lo, hi), max(lo, hi)
         lo, hi = (a, b) if (b != a and b <= a * 1.6) else (lo, None)
-    if word in ("above", "abv"):
+    if word in ABOVE_WORDS:
         return {"word": word, "mode": "above", "lo": lo, "hi": lo}
     if word == "below":
         return {"word": word, "mode": "below", "lo": lo, "hi": lo}
@@ -544,6 +561,36 @@ def _apply_fill(out: dict, decoded: dict, got: dict, text: str, missing: list) -
                 out["targets"], decoded["targets"] = keep, "ai"
 
 
+RULES_RE = re.compile(r"\bbuffer\s*rules?\b|\bguide\s*lines?\b|\bdisclaimer\b|^\W*note\s*[-:]|\brules?\b|\bhow\s+we\s+trade\b", re.I)
+
+
+def rules_post(text: str) -> bool:
+    """📜 7 Dec: the channel's standing rules ("BUFFER RULE … buy above levels add Rs 50 buffer …", guidelines, a
+    disclaimer, "Note- …", "how we trade") with no strike + CE/PE: never a call, never a follow-up."""
+    return bool(RULES_RE.search(text or "")) and not STRIKE_RE.search(text or "")
+
+
+def index_level_call(d: dict) -> bool:
+    """An explicit index-level call with no strike ("BUY SENSEX ABOVE 84000", "nifty above 25300 spot"): the entry is a
+    spot level and index-sized (0.5× – 1.5× the index's INDEX_LEVELS figure)."""
+    e = d.get("entry") or {}
+    ref = INDEX_LEVELS.get(d.get("symbol") or "")
+    return bool(ref and e.get("level_kind") == "spot" and e.get("lo") is not None and 0.5 * ref <= float(e["lo"]) <= 1.5 * ref)
+
+
+def names_a_call(d: dict, text: str) -> bool:
+    """7 Dec: a call names a strike + CE/PE, or (an index with no strike) is an explicit index-level call; a stock /
+    commodity / crypto name stays a call as before. A rules-only post is never one ("BUY SENSEX above 50 · SL 600" from
+    the channel's Buffer Rule, card #76)."""
+    if d.get("strike") is not None and d.get("opt_type"):
+        return True
+    if rules_post(text):
+        return False
+    if d.get("symbol") in INDEX_LEVELS:
+        return index_level_call(d)
+    return bool(d.get("symbol"))
+
+
 def looks_like_hint(d: dict, text: str) -> bool:
     """A new call, by code: something to trade (a strike + CE/PE, or a commodity / stock name with a side word), a
     price to act on (an entry price with a side word, a stop or targets), and no "done / hit / booked" words (those are
@@ -554,7 +601,7 @@ def looks_like_hint(d: dict, text: str) -> bool:
         return False                                    # "add more near 440" / "add 5 lots at 560": an add-on, never a call
     tradable = (d.get("strike") is not None and d.get("opt_type")) or \
         (d.get("symbol") and d.get("instrument") in ("commodity", "cash", "future", "crypto") and d.get("side"))
-    if not tradable:
+    if not tradable or not names_a_call(d, text):
         return False
     has_side_word = bool(re.search(r"\b(buy|sell)\b", text or "", re.I))
     stop_or_tg = (d.get("stop") or {}).get("kind") not in (None, "none") or bool(d.get("targets"))

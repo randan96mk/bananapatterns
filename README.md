@@ -2596,6 +2596,7 @@ into the poll's own plan step (`track.step_hint`) within about ¼ s.
   auto cuts the channel's lots to the cap, the card log, the hint push and the armed line say "channel 6 lots · taken 2
   (cap kite_max_lots 2)". After the sort, a target on the wrong side of the entry is dropped alone ("T1 640 under the
   entry 652 · dropped"); none left = no targets (a manual take is still allowed). Tests: `tests/test_tips_rules.py`.
+- **7 Dec fixes**: a call names a strike + CE/PE or an explicit index-sized level ("BUY SENSEX ABOVE 84000"); a rules post (Buffer Rule, guidelines, disclaimer, "Note-", "how we trade") with no strike is chatter, never a hint or a follow-up · "abb" / "abv" / "ab" before a number read as above · "ABOVE 700 / 2 LOTS" corrects the level (owner edits kept) and the size · "ADD MORE NEAR 675/650\n2-2 LOTS" makes two adds, one per level, armed in turn (the next after the one before fills, inside `kite_max_lots` and the risk per trade). Tests: `tests/test_tips_dec7.py`.
 
 **Tests**: `tests/test_tips_sizing.py` (the modes, the guard and Take 1 lot, the settings check, half vs one with 2/3/4
 lots, the paper book, the size cell, the Telegram lines, the adds off / on / refused / filled / one only / cancelled /
