@@ -251,7 +251,8 @@ def ingest(config, channel: str, post_id: int, posted_at, text: str, has_media: 
         q = conn.execute("SELECT hint_id FROM tips_posts WHERE channel = ? AND post_id = ? AND hint_id IS NOT NULL",
                          (channel, int(reply_to))).fetchone()
         quoted = bk.load(q["hint_id"], conn) if q else None
-    if quoted is not None and kind in (None, "chatter", "image"):
+    rules = kind == "chatter" and dc.rules_post(text)      # 📜 7 Dec: the channel's standing rules: chatter, never linked
+    if quoted is not None and kind in (None, "chatter", "image") and not rules:
         d = dc.decode(text, posted)
         same = (d.get("symbol") in (None, quoted.get("symbol"))
                 and (d.get("strike") in (None, quoted.get("strike")))
@@ -284,11 +285,11 @@ def ingest(config, channel: str, post_id: int, posted_at, text: str, has_media: 
                 if kind == "hint":
                     fill = flt.model_fill(config)
                     d = dc.decode(text, posted, fill)
-                    if not ((d.get("strike") is not None and d.get("opt_type")) or d.get("symbol")):
+                    if not dc.names_a_call(d, text):    # 7 Dec: a strike + CE/PE, or an explicit index-level call
                         kind = "chatter"
             else:
                 kind, hint_id = flt.code_classify(text, hints)
-    elif kind == "chatter" and hints:                   # "wait for next level": no trade word, still the channel's word on a call
+    elif kind == "chatter" and hints and not rules:     # "wait for next level": no trade word, still the channel's word on a call
         sf = flt.strong_followup(text, hints, posted) or flt.level_post(text, hints, posted)
         if sf:
             kind, hint_id = "follow_up", sf
@@ -342,6 +343,8 @@ def ingest(config, channel: str, post_id: int, posted_at, text: str, has_media: 
             if fix:
                 lv = dc.level_of(text) or {}
                 act = {"action": "level", "mode": lv.get("mode"), "lo": lv.get("lo"), "hi": lv.get("hi")}
+                if lv.get("lots"):                           # 📏 7 Dec: "ABOVE 700 / 2 LOTS": the size too (resize_hint)
+                    act["lots"] = lv["lots"]
             before = {k: (dict(h[k]) if isinstance(h.get(k), dict) else h.get(k)) for k in ("symbol", "strike", "opt_type", "entry")}
             now = posted                                     # the post's own time (Telegram's clock, ~1 s behind)
             live_fu = source != "import"
@@ -555,7 +558,7 @@ def resize_hint(config, h: dict, act: dict, posted: datetime) -> Optional[str]:
     take and the Kite entry use it; an armed Kite entry is re-planned by kite_auto). After a fill: logged only."""
     a = (act or {}).get("action")
     n = (act or {}).get("size_lots") if a == "add" else (act or {}).get("lots")     # 📏 "2 lots\n\nAdd 2 lots near 700": the size too
-    if not n or a not in ("size", "active", "add", "repeat"):
+    if not n or a not in ("size", "active", "add", "repeat", "level"):
         return None
     if a == "repeat" and (h.get("size_hint") or {}).get("lots"):
         return None                                     # 🔁 the call again: fills a size the hint lacks, never changes one
@@ -832,6 +835,12 @@ def keep_add(config, h: dict, act: dict, posted: datetime) -> Optional[str]:
     hint (h["adds"], the call-text add's shape), armed with kite_follow_adds when the entry fills. The line, or None."""
     if act.get("action") != "add" or act.get("level") is None or bk.filled(h) or h.get("status") in ("closed", "expired", "skipped"):
         return None
+    if len(act.get("adds") or []) > 1:                  # 📏 7 Dec: "ADD MORE NEAR 675/650  2-2 LOTS": one add per level
+        lv = {x.get("level") for x in act["adds"]}
+        new = sorted(({**x, "at": posted.date().isoformat()} for x in act["adds"]), key=lambda x: float(x["level"]),
+                     reverse=h.get("side") != "SELL")
+        h["adds"] = [x for x in (h.get("adds") or []) if not (isinstance(x, dict) and x.get("level") in lv)] + new
+        return " · ".join(add_line(config, x) for x in new)
     a = {"lots": act.get("lots"), "level": act.get("level"), "cond": act.get("cond"), "at": posted.date().isoformat()}
     if act.get("level_lo") is not None:                 # 📏 a range add ("near 620-625"): its top for a buy, its bottom for a sell
         a.update(level=act["level_lo"] if h.get("side") == "SELL" else act["level_hi"], level_lo=act["level_lo"], level_hi=act["level_hi"])
@@ -1025,6 +1034,8 @@ def add_line(config, a: dict) -> str:
     """"channel adds 2 lots near 660 (after activation) · the app never adds unless kite_follow_adds is on"."""
     from backend.tips import kite_orders as ko
     txt = ko.add_text(a)
+    if getattr(config.tips, "kite_follow_adds", False) and a.get("split"):     # 📏 7 Dec: one add per level, in turn
+        return f"{txt} · kite_follow_adds on: one add per level, each after the one before fills, inside the lots cap and the risk per trade"
     if getattr(config.tips, "kite_follow_adds", False):
         return f"{txt} · kite_follow_adds on: ONE add after the first fill, inside the lots cap and the risk per trade"
     return f"{txt} · {ko.ADD_OFF}"

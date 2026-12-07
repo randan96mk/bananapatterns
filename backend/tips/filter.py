@@ -65,6 +65,8 @@ def code_kind(text: str, has_media: bool, open_levels: Optional[list] = None) ->
         return "promo"
     if PROMO.search(t) and not TRADE_WORDS.search(t) and not re.search(r"\d{3,}", t):
         return "promo"
+    if dc.rules_post(bare):                                       # 📜 7 Dec: the channel's Buffer Rule / guidelines / "Note-"
+        return "chatter"                                          # with no strike + CE/PE: never a call, never a follow-up
     if not re.search(r"\d{3,}", bare) and not TRADE_WORDS.search(bare):
         if open_levels and SIZE_WORDS.search(bare):              # 📏 "2-2 lots" / "2 lots here": the size of an open call
             return None

@@ -343,7 +343,7 @@ def on_followup(config, client, hid: int, act: dict, text: str, now: Optional[da
             return _on_add(config, cl, h, act, quote, now, notify)
         if a == "active" and act.get("add") and k["state"] == "entered" and not isinstance(k.get("add"), dict):
             return _on_add(config, cl, h, {"action": "add", **act["add"]}, quote, now, notify)   # 📏 "550 active": the add's activation
-        sized = _on_size(config, cl, h, act, now) if a in ("size", "active") and act.get("lots") and not act.get("matched") else None
+        sized = _on_size(config, cl, h, act, now) if a in ("size", "active", "level") and act.get("lots") and not act.get("matched") else None
         if a == "size":
             return sized
         if a == "avoid" and k["state"] == "entered":     # ⏏ kite_exit_on_not_active (opt-in): "not active" right after an activation fill
@@ -429,9 +429,18 @@ def _on_add(config, cl, h: dict, act: dict, quote: str, now: datetime, notify: b
         _line(config, h, now, f'the channel "{quote}" · add-on with no level · ignored (never averaged)', notify, "add")
         return "add-on ignored (never averaged)"
     off = {"lots": act.get("lots"), "level": act.get("level"), "cond": act.get("cond"), "text": quote, "at": now.isoformat(timespec="seconds")}
+    rest = []
+    if len(act.get("adds") or []) > 1:                  # 📏 7 Dec: "675/650  2-2 LOTS": one add per level, in the order they fill
+        both = sorted(act["adds"], key=lambda x: float(x["level"]), reverse=h.get("side") != "SELL")
+        off.update(lots=both[0].get("lots"), level=both[0]["level"], split=True)
+        rest = [{"lots": x.get("lots"), "level": x["level"], "cond": x.get("cond"), "text": quote, "at": off["at"], "split": True} for x in both[1:]]
     if not isinstance(k.get("add"), dict):
         k["add_offer"] = off
-    txt = ko.add_text(off)
+        if rest:
+            k["add_next"] = rest                        # armed in turn: the next one after the one before fills (kite_orders)
+        else:
+            k.pop("add_next", None)
+    txt = ko.add_text(off) + "".join(f" · then {ko.add_text(x).replace('channel adds ', '')}" for x in rest)
     if not getattr(config.tips, "kite_follow_adds", False):
         _line(config, h, now, f"{txt} · add-on ignored (never averaged) · {ko.ADD_OFF}", notify, "add")
         return f"{txt} · add-on ignored (never averaged) · {ko.ADD_OFF}"
