@@ -43,6 +43,7 @@ TABLES = {
     "tips_quotes": ("t", ("hint_id", "t"), None),
     "tips_ticks": ("at", ("hint_id", "at"), None),
     "tips_ai": ("at", ("id",), None),
+    "tips_relay_map": ("at", ("channel", "src_id", "entry_hash"), None),
     "market_reads": ("at", ("id",), None),
     "ai_jobs": ("created", ("id",), "status IN ('queued', 'running')"),
     "job_runs": ("run_date", ("id",), "id IN (SELECT MAX(id) FROM main.job_runs GROUP BY job)"),
@@ -53,9 +54,9 @@ TABLES = {
 # ₿ tables whose time column is unix seconds (an INTEGER always sorts before TEXT in SQLite: the cutoff must be a number)
 UNIX_TIME = ("crypto_candles", "crypto_signals")
 
-# a table kept longer than maintenance.archive_days in the live DB (days): the Tips card's tick store and the Tips AI
-# reads (tips_ai), 180 days
-TABLE_DAYS = {"tips_ticks": 180, "tips_ai": 180, "market_reads": 180}
+# a table kept longer (or shorter) than maintenance.archive_days in the live DB (days): the Tips card's tick store and the Tips AI
+# reads (tips_ai), 180 days; the relay's reply links (tips_relay_map), 2 days
+TABLE_DAYS = {"tips_ticks": 180, "tips_ai": 180, "market_reads": 180, "tips_relay_map": 2}   # ↗ relay reply links: 2 days
 # 📈 an archive copy made before a live CHECK widened (tips_ai kind 'market'): rebuilt in the archive with the live shape
 # (renamed, created, copied, the old copy dropped only once every row is across) so the move never skips a row
 WIDENED = {"tips_ai": "'market'"}

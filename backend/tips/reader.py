@@ -1591,20 +1591,20 @@ class Reader:
             return None
         if not entries or self._client is None:
             return None
-        t = asyncio.get_running_loop().create_task(self._relay(self._client, m, entries))
+        t = asyncio.get_running_loop().create_task(self._relay(self._client, m, entries, channel))
         self._tasks.add(t)
         t.add_done_callback(self._tasks.discard)
         return t
 
-    async def _relay(self, client, m, entries: list) -> int:
+    async def _relay(self, client, m, entries: list, channel: str = "") -> int:
         """Forward the original message object as-is (text + media, Telegram's own "Forwarded from") to each entry. A
-        failure is one log line and, once per entry per day, one Telegram line to the owner; the others still go.
-        No retry. Returns the number sent. Never raises."""
+        reply post is forwarded as a reply (_relay_one). A failure is one log line and, once per entry per day, one
+        Telegram line to the owner; the others still go. No retry. Returns the number sent. Never raises."""
         sent = 0
         for entry in entries:
             try:
                 peer = await _relay_peer(client, entry)
-                await client.forward_messages(peer, m)
+                await _relay_one(client, peer, m, channel, entry)
                 sent += 1
             except Exception as exc:
                 why = relay_reason(exc)
@@ -1664,6 +1664,73 @@ async def _relay_peer(client, entry: str):
         peer = await client.get_entity(entry)
     _relay_peers[entry] = peer
     return peer
+
+
+def _entry_hash(entry: str) -> str:
+    import hashlib
+    return hashlib.sha1(entry.encode("utf-8")).hexdigest()
+
+
+def _sent_id(res) -> Optional[int]:
+    """The forwarded message's id: a Message, a list of them, or the raw Updates of a ForwardMessagesRequest."""
+    if isinstance(res, list):
+        res = res[0] if res else None
+    mid = getattr(res, "id", None)
+    if isinstance(mid, int):
+        return mid
+    for u in getattr(res, "updates", None) or []:
+        mid = getattr(getattr(u, "message", None), "id", None)
+        if isinstance(mid, int):
+            return mid
+    for u in getattr(res, "updates", None) or []:
+        if type(u).__name__ == "UpdateMessageID" and isinstance(getattr(u, "id", None), int):
+            return u.id
+    return None
+
+
+def _relay_lookup(channel: str, src_id: int, entry: str) -> Optional[int]:
+    with get_db() as conn:
+        row = conn.execute("SELECT fwd_id FROM tips_relay_map WHERE channel = ? AND src_id = ? AND entry_hash = ?",
+                           (channel, int(src_id), _entry_hash(entry))).fetchone()
+    return int(row[0]) if row else None
+
+
+def _relay_record(channel: str, src_id: int, entry: str, res) -> None:
+    """(channel, post, sha1 of the entry) -> the forwarded message id, so a later reply to the post chains to it."""
+    try:
+        fwd = _sent_id(res)
+        if fwd is None:
+            return
+        with get_db() as conn:
+            conn.execute("INSERT OR REPLACE INTO tips_relay_map (channel, src_id, entry_hash, fwd_id, at) VALUES (?, ?, ?, ?, ?)",
+                         (channel, int(src_id), _entry_hash(entry), int(fwd), now_ist()))
+    except Exception:
+        logger.exception("Tips relay reply link not stored")
+
+
+async def _relay_one(client, peer, m, channel: str, entry: str):
+    """One forward. A reply post (reply_to_msg_id P) is forwarded as a reply: to P's own forward in that chat when it was
+    relayed there, else a cross-chat reply to P in the channel. Any error there -> the plain forward (one warning line).
+    Raises only what the plain forward raises."""
+    p = getattr(getattr(m, "reply_to", None), "reply_to_msg_id", None)
+    res, done = None, False
+    if p:
+        try:
+            import random
+            from telethon.tl.functions.messages import ForwardMessagesRequest
+            from telethon.tl.types import InputReplyToMessage
+            src = await client.get_input_entity(m.peer_id)
+            y = _relay_lookup(channel, int(p), entry)
+            rt = InputReplyToMessage(reply_to_msg_id=y) if y else InputReplyToMessage(reply_to_msg_id=int(p), reply_to_peer_id=src)
+            res = await client(ForwardMessagesRequest(from_peer=src, id=[m.id], to_peer=peer,
+                                                      random_id=[random.randrange(-2 ** 63, 2 ** 63)], reply_to=rt))
+            done = True
+        except Exception as exc:
+            logger.warning("Tips relay reply-forward failed (%s); sent as a plain forward", type(exc).__name__)
+    if not done:
+        res = await client.forward_messages(peer, m)
+    _relay_record(channel, m.id, entry, res)
+    return res
 
 
 def relay_reason(exc: Exception) -> str:
