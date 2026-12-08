@@ -609,6 +609,8 @@ def init_db(path: Optional[str] = None) -> None:
         _migrate_tips_orders_add(conn)                               # 📏 leg 'add' (the channel's one add, opt-in)
         _migrate_tips_orders_t3(conn)                                # 🎯 leg 't3' (the T3 runner, kite_t2_part)
         _add_column(conn, "market_reads", "book", "TEXT NULL")       # 📈 "real": a read on a Real position (NULL: Tips / index rows)
+        _add_column(conn, "tips_relay_map", "hint_id", "INTEGER")    # ↗ a relayed reply copy: its card id (#82) ...
+        _add_column(conn, "tips_relay_map", "seq", "INTEGER")        # ↗ ... and its follow-up number in that chat (· 1, 2, 3)
         conn.execute("CREATE INDEX IF NOT EXISTS idx_market_reads_book ON market_reads(book, interval, symbol, at)")
         _drop_track_record(conn)
         _migrate_crypto_scores(conn)
