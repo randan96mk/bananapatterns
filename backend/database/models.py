@@ -418,6 +418,11 @@ CREATE TABLE IF NOT EXISTS tips_instruments (
     as_of TEXT NOT NULL, exchange TEXT NOT NULL, tradingsymbol TEXT NOT NULL, name TEXT NOT NULL, expiry TEXT,
     strike REAL, type TEXT, token INTEGER, lot_size INTEGER, PRIMARY KEY (as_of, exchange, tradingsymbol));
 CREATE INDEX IF NOT EXISTS idx_tips_instr_name ON tips_instruments(name, as_of);
+-- ↗ the Tips relay's reply links (backend/tips/reader.py): which forwarded message each relayed post became per relay_to
+-- entry (entry_hash = sha1 of the entry, never the entry itself), so a reply post is forwarded as a reply to it. The weekly
+-- archive job MOVES rows older than 2 days to data/archive.db; never deleted.
+CREATE TABLE IF NOT EXISTS tips_relay_map (channel TEXT NOT NULL, src_id INTEGER NOT NULL, entry_hash TEXT NOT NULL,
+    fwd_id INTEGER NOT NULL, at TEXT NOT NULL, PRIMARY KEY (channel, src_id, entry_hash));
 -- ⚡ Tips → Kite orders (backend/tips/kite_orders.py): every order the app sent to Kite for a hint (only ours: tag
 -- bptips), its leg, its status from the last sync and its fill. Never deleted. A dry run's rows (by 'dry' / order ids
 -- DRY-n, the simulator) end 'voided' when the owner clears the dry run; the connection test's row is hint 0, leg 'test'.
