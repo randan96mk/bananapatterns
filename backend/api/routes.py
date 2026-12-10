@@ -55,6 +55,7 @@ class AppState:
         self.crypto = None                    # ₿ backend.crypto.feed.CryptoService, set at startup (alerts only)
         self.scalper = None                   # ₿ v1's ScalperService: no longer started (legacy 1m records stay readable)
         self.scalper2 = None                  # ₿ backend.crypto.scalp2.Scalp2Service, set at startup (PAPER only)
+        self.pebuy = None                     # ₿ backend.crypto.pebuy.PeBuy, set at startup
         self.tips_stream = None               # 📡 backend.tips.stream.Stream, only while tips.quote_stream is on
         self.tips_stream_ok = False           # 📡 this process runs the Tips threads (set at startup)
 
@@ -2870,6 +2871,84 @@ def crypto_scalp2_export(account: Optional[str] = None, days: int = Query(7, ge=
     return PlainTextResponse(text, media_type="text/csv; charset=utf-8", headers={"Content-Disposition": f'attachment; filename="{name}"'})
 
 
+# --- ₿ PE buyer: one ITM BTC put a day (paper by default; real only with the .env keys + the Real switch) -----------------
+
+def _pebuy():
+    from backend.crypto import pebuy as pb
+    svc = getattr(S(), "pebuy", None)
+    if svc is None:
+        svc = S().pebuy = pb.PeBuy(S())
+    return svc
+
+
+def crypto_pebuy_view():
+    from backend.crypto import pebuy as pb
+    return pb.state(_pebuy())
+
+
+@router.get("/crypto/pebuy/state")
+def crypto_pebuy_state():
+    """₿ The PE buyer: switches, today's checklist with the live values, the open put, the rules, the keys ("set" / "not
+    set" only), the last real error (also the stream topic "crypto_pebuy")."""
+    return crypto_pebuy_view()
+
+
+@router.put("/crypto/pebuy/rules")
+def crypto_pebuy_rules(body: dict):
+    """₿ {values} (validated; 422 with the reason) or {reset: true}. Used from the next check."""
+    from backend.crypto import pebuy as pb
+    values = body.get("values") or {}
+    if not isinstance(values, dict):
+        raise HTTPException(422, "values must be an object")
+    try:
+        r = pb.save_rules(values, reset=bool(body.get("reset")))
+    except ValueError as exc:
+        raise HTTPException(422, str(exc))
+    logger.info("₿ PE buyer rules saved: %s", r)
+    return crypto_pebuy_view()
+
+
+@router.put("/crypto/pebuy/switch")
+def crypto_pebuy_switch(body: dict):
+    """₿ {name: enabled|paper|real|telegram|kill, on, confirm}: Real on needs both keys and confirm; kill on closes the put."""
+    try:
+        _pebuy().set_switch(str(body.get("name") or ""), _truthy(body.get("on")), confirm=_truthy(body.get("confirm")))
+    except ValueError as exc:
+        raise HTTPException(422, str(exc))
+    return crypto_pebuy_view()
+
+
+@router.post("/crypto/pebuy/exit")
+def crypto_pebuy_exit(body: dict):
+    """₿ {confirm: true}: the owner's "Exit now" (sells the open put at the bid; paper or real)."""
+    if not _truthy(body.get("confirm")):
+        raise HTTPException(422, "exit needs confirm: true")
+    return {"exits": _pebuy().exit_all("exit_now"), "state": crypto_pebuy_view()}
+
+
+@router.post("/crypto/pebuy/kill")
+def crypto_pebuy_kill(body: Optional[dict] = None):
+    """₿ The kill switch on: closes the open put and blocks new entries until it is turned off."""
+    _pebuy().set_switch("kill", True)
+    return crypto_pebuy_view()
+
+
+@router.get("/crypto/pebuy/trades")
+def crypto_pebuy_trades(mode: str = "all", days: int = Query(30, ge=1, le=3650)):
+    """₿ Trades + no-trade days (newest first) for ?mode=all|paper|real&days=N, with the totals per mode."""
+    from backend.crypto import pebuy as pb
+    if mode not in ("all", "paper", "real"):
+        raise HTTPException(422, "mode must be all, paper or real")
+    return pb.trades_view(mode, days)
+
+
+@router.get("/crypto/pebuy/export.csv")
+def crypto_pebuy_export(mode: str = "all", days: int = Query(30, ge=1, le=3650)):
+    from backend.crypto import pebuy as pb
+    text, name = pb.csv_text(mode, days)
+    return PlainTextResponse(text, media_type="text/csv; charset=utf-8", headers={"Content-Disposition": f'attachment; filename="{name}"'})
+
+
 # --- 📡 one live connection: the page subscribes to topics; each is sent when it changes ---------------------
 
 def _stream_topics() -> dict:
@@ -2891,6 +2970,7 @@ def _stream_topics() -> dict:
         "crypto": (crypto_summary, lambda d: 10 if (d or {}).get("enabled") else 60),
         "crypto_scalp2": (crypto_scalp2_view, lambda d: 2 if any(a.get("live") or (a.get("health") or {}).get("state") == "running"
                                                                 for a in (d or {}).get("accounts") or []) else 30),
+        "crypto_pebuy": (crypto_pebuy_view, lambda d: 5 if (d or {}).get("positions") or ((d or {}).get("switches") or {}).get("enabled") else 30),
         "crypto_scalp": (crypto_scalp_view, lambda d: 2 if (d or {}).get("live") or ((d or {}).get("health") or {}).get("state") == "running" else 30),
         "ai": (ai_summary, lambda d: 5 if ((d or {}).get("models") or {}).get("pull", {}).get("running") or ((d or {}).get("queue") or {}).get("job") else 60),
     }

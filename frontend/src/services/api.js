@@ -241,3 +241,11 @@ export const scalp2Settings = (body) => req('PUT', '/api/crypto/scalp2/settings'
 export const scalp2Account = (account, enabled) => req('PUT', '/api/crypto/scalp2/account', { account, enabled });
 export const scalp2Flat = (account) => req('POST', '/api/crypto/scalp2/flat', { account });
 export const scalp2ExportUrl = ({ account, days = 7 } = {}) => `/api/crypto/scalp2/export.csv?account=${encodeURIComponent(account || 'A')}&days=${encodeURIComponent(days)}`;
+// ₿ PE buyer: one ITM BTC put a day (paper by default) · stream topic "crypto_pebuy" carries the state payload
+export const getPeBuy = () => req('GET', '/api/crypto/pebuy/state');
+export const peBuyRules = (body) => req('PUT', '/api/crypto/pebuy/rules', body);   // {values} or {reset: true}
+export const peBuySwitch = (name, on, confirm = false) => req('PUT', '/api/crypto/pebuy/switch', { name, on, confirm });
+export const peBuyExit = () => req('POST', '/api/crypto/pebuy/exit', { confirm: true });
+export const peBuyKill = () => req('POST', '/api/crypto/pebuy/kill', {});
+export const peBuyTrades = (mode = 'all', days = 30) => req('GET', `/api/crypto/pebuy/trades?mode=${encodeURIComponent(mode)}&days=${encodeURIComponent(days)}`);
+export const peBuyExportUrl = (mode = 'all', days = 30) => `/api/crypto/pebuy/export.csv?mode=${encodeURIComponent(mode)}&days=${encodeURIComponent(days)}`;

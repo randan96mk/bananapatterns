@@ -95,6 +95,13 @@ async def lifespan(app: FastAPI):
             state.scalper2.start()
     except Exception:
         logger.exception("Crypto scalper v2 start failed")
+    try:                                  # ₿ PE buyer: one thread, idle until Enabled or a put is open (paper unless Real + keys)
+        from backend.crypto import pebuy as crypto_pebuy
+        state.pebuy = crypto_pebuy.PeBuy(state)
+        if os.getenv("BP_NO_CRYPTO") != "1":
+            state.pebuy.start()
+    except Exception:
+        logger.exception("Crypto PE buyer start failed")
     if os.getenv("BP_NO_SCHEDULER") != "1":
         state.scheduler.start()           # evening job, reminders, login links, intraday heads-up, weekly refresh
         try:                              # 🤖 a deploy at night: the skipped night jobs are queued again

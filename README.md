@@ -2885,6 +2885,30 @@ settings" (v1's engine as v2 settings, replayed over the stored 1m candles of th
 `POST /api/crypto/scalp2/flat {account}`, `GET /api/crypto/scalp2/export.csv?account=&days=`. Tables (never deleted):
 `crypto_scalp_accounts`, `crypto_scalp_trades`, `crypto_scalp_skips`. Tests: `tests/test_crypto_scalp2.py`.
 
+## ₿ PE buyer · one ITM BTC put a day · paper by default
+
+**Strategies › ₿ BTC › PE buyer** (`#/strategies/crypto/pebuy`) buys one in-the-money BTC put a day on Delta Exchange
+India, only while BTC trades below its trend. Every minute of the check window (18:00–18:04 IST) it checks: BTC (the
+BTCUSD perpetual's mark) < EMA 21 of the last **closed** 5m candle and < EMA 21 of the last closed 1h candle, no put open,
+trades this trading day (17:30 → 17:29 IST) under the limit, today's day switch on (Mon and Sat off by default) and the
+kill switch off. The first passing minute buys the put of the nearest daily expiry (next 5:30 PM) whose delta is closest to
+−0.70 (Delta's public put tickers), 1000 contracts (1 BTC), refused when the premium exceeds the capital ($3,000). A
+failing last minute writes "no trade today · <the first failing rule with its values>". Exits (checked every ~5 s on the
+option's mark, first hit): +50 % target, −50 % stop, an actual $1,000 loss on the position, 17:25 IST the next day, the
+kill switch, or **Exit now…**. Paper (the default) fills at the ask in and the bid out; fees = Delta's options fee (0.03 %
+of the notional, capped at 10 % of the premium) + GST; P&L in USD and ₹ (the scalper's USD/INR setting). **Real** works
+only with `DELTA_API_KEY` / `DELTA_API_SECRET` in `.env` (never logged or returned: the page shows "set" / "not set") and
+the Real switch turned on with a confirm: HMAC-signed private REST, one IOC limit at the ask / bid, then a market order for
+the rest; an error (e.g. `ip_not_whitelisted`, 401) runs that trade on paper with a red line and a Telegram line, never
+retried. Every rule is editable on the page (validated; saved in `crypto_pe_config`). The trades panel shows results per
+mode (all · paper · real) for the period, then every trade and no-trade day (rows open the minute-by-minute marks), CSV
+with the mode. The strategy ships **off** (Enabled). Code: `backend/crypto/pebuy.py`, `pebuy_delta.py`; page
+`PeBuyerPage.jsx`. API: `GET /api/crypto/pebuy/state` (stream topic `crypto_pebuy`), `PUT /api/crypto/pebuy/rules
+{values | reset}`, `PUT /api/crypto/pebuy/switch {name, on, confirm}`, `POST /api/crypto/pebuy/exit {confirm}`,
+`POST /api/crypto/pebuy/kill`, `GET /api/crypto/pebuy/trades?mode=all|paper|real&days=30`,
+`GET /api/crypto/pebuy/export.csv?mode=&days=`. Tables (never deleted): `crypto_pe_trades`, `crypto_pe_days`,
+`crypto_pe_config`. `BP_NO_CRYPTO=1` keeps its thread stopped. Tests: `tests/test_crypto_pebuy.py`.
+
 ## ₿ 1-minute scalper · PAPER only
 
 **Strategies › ₿ BTC › 1-min scalper** (the default sub-tab; "levels & sweeps" holds the pivot strategy above) runs the
