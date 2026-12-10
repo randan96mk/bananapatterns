@@ -13,7 +13,7 @@
             (1 − stop %) · max loss (entry − mark) × size × contract ≥ max loss $ · time exit (time_exit IST on the day
             after the trading day of entry, before the 17:30 expiry) · kill switch · the owner's "Exit now"
   paper     fills at the ask in, the bid out (the mark when there is no bid); fees = Delta's options fee (OPT_FEE_PCT of
-            the underlying notional, capped at OPT_FEE_CAP_PCT of the premium) + GST (scalp2_config's gst_on_fees_pct)
+            the underlying notional, capped at OPT_FEE_CAP_PCT of the premium) + GST (GST_ON_FEES_PCT)
   real      only with DELTA_API_KEY / DELTA_API_SECRET in .env and the Real switch on (pebuy_delta.py: one IOC limit at
             the ask / bid, then a market order for the rest); an error → the trade runs on paper, a red line on screen and
             a Telegram line "Delta real: <reason> · paper used"; never retried blindly
@@ -32,7 +32,6 @@ from typing import Callable, Optional
 from backend.config import IST
 from backend.crypto import feed
 from backend.crypto import pebuy_delta as dx
-from backend.crypto import scalp2_config as cfgm
 from backend.crypto import scalper as sc
 from backend.database.models import get_db
 from backend.logging_config.logger import setup_logger
@@ -49,6 +48,9 @@ EXPIRY_UTC = (12, 0)                       # Delta's daily options expire 12:00 
 DAY_START = (17, 30)                       # the trading day: 17:30 → 17:29 IST
 OPT_FEE_PCT = 0.03                         # Delta's options fee: % of the underlying notional …
 OPT_FEE_CAP_PCT = 10.0                     # … capped at this % of the premium
+GST_ON_FEES_PCT = 18.0                     # GST on the fees
+TIMEFRAMES = ("1m", "3m", "5m", "15m", "30m", "1h", "2h", "4h", "1d")
+TF_SECONDS = {"1m": 60, "3m": 180, "5m": 300, "15m": 900, "30m": 1800, "1h": 3600, "2h": 7200, "4h": 14400, "1d": 86400}
 WATCH_S = 5.0
 MARKET_EVERY_S = 55
 DAYS = ("Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun")
@@ -59,10 +61,10 @@ REASONS = {"target": "target", "stop": "stop", "max_loss": "max loss", "time": "
 RULES = {"win_start": "18:00", "win_end": "18:04", "ema_fast_len": 21, "ema_fast_tf": "5m", "ema_slow_len": 21, "ema_slow_tf": "1h",
          "target_delta": -0.70, "expiry": "next_daily", "size": 1000, "target_pct": 50.0, "stop_pct": 50.0, "max_loss_usd": 1000.0,
          "time_exit": "17:25", "days": [False, True, True, True, True, False, True], "max_trades_day": 1, "max_open": 1,
-         "capital_usd": 3000.0}
+         "capital_usd": 3000.0, "usd_inr": 85.0}
 SWITCHES = {"enabled": False, "paper": True, "real": False, "telegram": True, "kill": False}
 INTS = ("ema_fast_len", "ema_slow_len", "size", "max_trades_day", "max_open")
-FLOATS = ("target_delta", "target_pct", "stop_pct", "max_loss_usd", "capital_usd")
+FLOATS = ("target_delta", "target_pct", "stop_pct", "max_loss_usd", "capital_usd", "usd_inr")
 HM = re.compile(r"^([01]\d|2[0-3]):[0-5]\d$")
 TRADE_COLS = ("day", "mode", "symbol", "product_id", "strike", "expiry_at", "size", "contract_value", "entry_at", "entry_px", "entry_bid",
               "entry_ask", "entry_mark", "delta_in", "btc_in", "ema_fast", "ema_slow", "target_px", "stop_px", "max_loss_usd",
@@ -134,8 +136,8 @@ def validate(r: dict) -> Optional[str]:
         if not 2 <= r[k] <= 500:
             return f"{k} must be 2 … 500"
     for k in ("ema_fast_tf", "ema_slow_tf"):
-        if r[k] not in cfgm.TIMEFRAMES:
-            return f"{k} must be one of {list(cfgm.TIMEFRAMES)}"
+        if r[k] not in TIMEFRAMES:
+            return f"{k} must be one of {list(TIMEFRAMES)}"
     if not -1 < r["target_delta"] < 0:
         return "target put delta must be between −1 and 0"
     if r["expiry"] not in EXPIRIES:
@@ -149,6 +151,8 @@ def validate(r: dict) -> Optional[str]:
     for k in ("max_loss_usd", "capital_usd"):
         if r[k] <= 0:
             return f"{k} must be above 0"
+    if not 50 <= r["usd_inr"] <= 200:
+        return "USD → ₹ must be 50 … 200"
     if not 1 <= r["max_trades_day"] <= 10 or not 1 <= r["max_open"] <= 10:
         return "trades a day and open at once must be 1 … 10"
     if not isinstance(r.get("days"), list) or len(r["days"]) != 7:
@@ -184,7 +188,7 @@ def switches() -> dict:
 
 
 def usd_inr() -> float:
-    return float(cfgm.effective("A")["usd_inr"])
+    return float(rules()["usd_inr"])
 
 
 # --- the pure pieces -------------------------------------------------------------------------------------------------------------
@@ -224,7 +228,7 @@ def next_check(now: float, r: dict) -> float:
 
 def ema_closed(cs: list[dict], tf: str, n: int, now: float) -> tuple[Optional[float], Optional[int]]:
     """EMA(n) (SMA seed) of the closes of the CLOSED candles of tf at `now`, and the last closed candle's open time."""
-    s = cfgm.TF_SECONDS[tf]
+    s = TF_SECONDS[tf]
     c = [b for b in sorted(cs, key=lambda b: b["t"]) if b["t"] + s <= now]
     e = sc.ema_series([float(b["c"]) for b in c], n)
     return (e[-1], c[-1]["t"]) if c and e[-1] is not None else (None, None)
@@ -310,7 +314,7 @@ def fee(px: float, size: int, spot: Optional[float], cv: float = CONTRACT_BTC) -
     """One fill's fee + GST in USD: min(notional × OPT_FEE_PCT, premium × OPT_FEE_CAP_PCT)."""
     prem = px * size * cv
     f = prem * OPT_FEE_CAP_PCT / 100.0 if not spot else min(spot * size * cv * OPT_FEE_PCT / 100.0, prem * OPT_FEE_CAP_PCT / 100.0)
-    return f * (1 + cfgm.DEFAULTS["gst_on_fees_pct"] / 100.0)
+    return f * (1 + GST_ON_FEES_PCT / 100.0)
 
 
 def exit_reason(t: dict, mark: Optional[float], now: float) -> Optional[str]:
@@ -414,7 +418,7 @@ class PeBuy:
             res = self.client.get(TICKER_URL.format(symbol=SYMBOL), {}, timeout=sc.TICKER_TIMEOUT_S).get("result") or {}
             out["btc"] = _f(res.get("mark_price")) or _f(res.get("close"))
             for k, tf, n in (("ema_fast", r["ema_fast_tf"], r["ema_fast_len"]), ("ema_slow", r["ema_slow_tf"], r["ema_slow_len"])):
-                s = cfgm.TF_SECONDS[tf]
+                s = TF_SECONDS[tf]
                 cs = self.client.candles(SYMBOL, tf, int(now) - s * (n * 4 + 10), int(now))
                 out[k], out[f"{k}_t"] = ema_closed(cs, tf, n, now)
         except Exception as exc:
@@ -698,7 +702,7 @@ def state(svc: Optional[PeBuy] = None, now: Optional[float] = None) -> dict:
     keys = dx.keys_state()
     d = ist(now)
     return {"now": now, "now_label": _dmt(now), "switches": sw, "keys": keys, "mode": "real" if sw["real"] and keys["ready"] else "paper",
-            "rules": r, "defaults": RULES, "days": list(DAYS), "timeframes": list(cfgm.TIMEFRAMES), "expiries": EXPIRIES,
+            "rules": r, "defaults": RULES, "days": list(DAYS), "timeframes": list(TIMEFRAMES), "expiries": EXPIRIES,
             "btc": mk.get("btc"), "market_label": _dmt(mk.get("at")) if mk.get("at") else None, "market_error": mk.get("error"),
             "next_check_label": ampm(ist(nc)), "next_check_in": _in(nc - now), "day_label": f"{ampm('17:30')} → {ampm('17:29')} IST",
             "window_label": f"{a.replace(' PM', '').replace(' AM', '')}–{b}" if a[-2:] == b[-2:] else f"{a}–{b}",

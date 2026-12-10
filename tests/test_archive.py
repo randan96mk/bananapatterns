@@ -201,3 +201,60 @@ def test_api_status_run_and_409(api):  # noqa: F811
         t.join(5)
     finally:
         mod._run = orig
+
+
+# --- ₿ the removed v2 scalper: its three tables move whole to archive.db, once --------------------------------------------------
+
+SCALP2_SHAPES = (
+    "CREATE TABLE crypto_scalp_accounts (id TEXT PRIMARY KEY, name TEXT NOT NULL, enabled INTEGER NOT NULL DEFAULT 0, overrides_json TEXT, created REAL)",
+    "CREATE TABLE crypto_scalp_trades (id INTEGER PRIMARY KEY AUTOINCREMENT, account TEXT NOT NULL, symbol TEXT NOT NULL, timeframe TEXT NOT NULL, "
+    "side TEXT NOT NULL, net_usd REAL, state TEXT NOT NULL DEFAULT 'order')",
+    "CREATE TABLE crypto_scalp_skips (id INTEGER PRIMARY KEY AUTOINCREMENT, account TEXT NOT NULL, t INTEGER NOT NULL, timeframe TEXT NOT NULL, "
+    "reason TEXT NOT NULL, cost_r REAL)",
+)
+
+
+def test_scalp2_tables_move_to_the_archive_once(tmp_db):
+    from backend.crypto import pebuy as pb
+    with get_db() as conn:
+        conn.execute("DELETE FROM app_settings WHERE key = ?", (archive.SCALP2_KEY,))   # a DB from before the removal
+        for sql in SCALP2_SHAPES:
+            conn.execute(sql)
+        conn.executemany("INSERT INTO crypto_scalp_accounts VALUES (?, ?, 0, ?, 1)", [("A", "5m account", '{"usd_inr": 88.5}'), ("B", "15m account", "{}")])
+        conn.executemany("INSERT INTO crypto_scalp_trades (account, symbol, timeframe, side, net_usd, state) VALUES (?, 'BTCUSD', ?, ?, ?, 'closed')",
+                         [("A", "5m", "long", 1.5), ("A", "5m", "short", None), ("B", "15m", "long", -2.0)])
+        conn.executemany("INSERT INTO crypto_scalp_skips (account, t, timeframe, reason, cost_r) VALUES (?, ?, '5m', 'cost', ?)", [("A", 100, 0.4), ("B", 200, None)])
+    arch = tmp_db.parent / "archive.db"
+    arch.mkdir()                                            # the archive cannot be opened: nothing is dropped, retried later
+    assert archive.migrate_scalp2(tmp_db) is None
+    assert _count("crypto_scalp_trades") == 3 and _count("crypto_scalp_accounts") == 2
+    with get_db() as conn:
+        assert conn.execute("SELECT 1 FROM app_settings WHERE key = ?", (archive.SCALP2_KEY,)).fetchone() is None
+    arch.rmdir()
+    assert archive.migrate_scalp2(tmp_db) == {"crypto_scalp_accounts": 2, "crypto_scalp_trades": 3, "crypto_scalp_skips": 2}
+    with get_db() as conn:
+        assert not conn.execute("SELECT name FROM sqlite_master WHERE name LIKE 'crypto_scalp_accounts' OR name LIKE 'crypto_scalp_trades' "
+                                "OR name LIKE 'crypto_scalp_skips'").fetchall()
+    assert (_count("crypto_scalp_accounts", arch), _count("crypto_scalp_trades", arch), _count("crypto_scalp_skips", arch)) == (2, 3, 2)
+    c = sqlite3.connect(str(arch))
+    try:
+        assert c.execute("SELECT overrides_json FROM crypto_scalp_accounts WHERE id = 'A'").fetchone()[0] == '{"usd_inr": 88.5}'
+        assert c.execute("SELECT net_usd FROM crypto_scalp_trades ORDER BY id").fetchall() == [(1.5,), (None,), (-2.0,)]
+    finally:
+        c.close()
+    assert pb.rules()["usd_inr"] == 88.5 and pb.usd_inr() == 88.5      # account A's USD → ₹ carried over to the PE buyer
+    assert archive.migrate_scalp2(tmp_db) is None                     # once
+    from backend.database.models import init_db
+    init_db()                                                          # a restart: no tables come back, the archive is untouched
+    assert _count("crypto_scalp_trades", arch) == 3
+
+
+def test_scalp2_usd_inr_not_seeded_over_a_saved_pebuy_rule(tmp_db):
+    from backend.crypto import pebuy as pb
+    pb.save_rules({"usd_inr": 90})
+    with get_db() as conn:
+        conn.execute("DELETE FROM app_settings WHERE key = ?", (archive.SCALP2_KEY,))
+        conn.execute(SCALP2_SHAPES[0])
+        conn.execute("INSERT INTO crypto_scalp_accounts VALUES ('A', '5m account', 0, '{\"usd_inr\": 80}', 1)")
+    assert archive.migrate_scalp2(tmp_db) == {"crypto_scalp_accounts": 1}
+    assert pb.rules()["usd_inr"] == 90

@@ -547,27 +547,6 @@ CREATE TABLE IF NOT EXISTS crypto_scalp_signals (
     net REAL, r REAL, is_loss INTEGER, closed_at REAL, events_json TEXT);
 CREATE INDEX IF NOT EXISTS idx_crypto_scalp_signals ON crypto_scalp_signals(session_id, id);
 CREATE TABLE IF NOT EXISTS crypto_scalp_ticks (symbol TEXT NOT NULL, t INTEGER NOT NULL, ltp REAL NOT NULL, PRIMARY KEY (symbol, t));
--- ₿ Scalper v2 (backend/crypto/scalp2*.py; PAPER only): two paper accounts ('A' 5m, 'B' 15m by default) on the same live
--- feed, each with its own settings (overrides_json over the code defaults), book, limits and logs. Shipped OFF (enabled 0).
--- Times are unix seconds; prices in USD per BTC; qty in contracts (contract_value BTC each). Never deleted; the v1 tables
--- above stay readable as "legacy 1m".
-CREATE TABLE IF NOT EXISTS crypto_scalp_accounts (id TEXT PRIMARY KEY, name TEXT NOT NULL, enabled INTEGER NOT NULL DEFAULT 0,
-    overrides_json TEXT, created REAL);
-CREATE TABLE IF NOT EXISTS crypto_scalp_trades (
-    id INTEGER PRIMARY KEY AUTOINCREMENT, account TEXT NOT NULL, symbol TEXT NOT NULL, mode TEXT NOT NULL DEFAULT 'paper',
-    timeframe TEXT NOT NULL, config_hash TEXT, side TEXT NOT NULL CHECK(side IN ('long', 'short')), trigger TEXT,
-    signal_t INTEGER, order_at REAL, entry_limit REAL, entry_fill REAL, entry_at REAL, qty INTEGER, qty_partial INTEGER,
-    contract_value REAL, r_pts REAL, r_pct REAL, sl_initial REAL, sl REAL, be_at REAL, partial_target REAL, partial_at REAL,
-    partial_fill REAL, runner_sl REAL, runner_best_close REAL, exit_at REAL, exit_fill REAL, exit_reason TEXT, r_before REAL,
-    fees_maker REAL, fees_taker REAL, gst REAL, slippage_cost REAL, funding REAL, cost_r REAL, r_after REAL, net_usd REAL,
-    net_inr REAL, bars_held INTEGER,
-    state TEXT NOT NULL DEFAULT 'order' CHECK(state IN ('order', 'open', 'partial', 'closed', 'cancelled')),
-    gate_json TEXT, events_json TEXT, state_json TEXT);
-CREATE INDEX IF NOT EXISTS idx_crypto_scalp_trades ON crypto_scalp_trades(account, id);
-CREATE TABLE IF NOT EXISTS crypto_scalp_skips (
-    id INTEGER PRIMARY KEY AUTOINCREMENT, account TEXT NOT NULL, t INTEGER NOT NULL, timeframe TEXT NOT NULL, config_hash TEXT,
-    side TEXT, trigger TEXT, reason TEXT NOT NULL, r_pct REAL, min_r_pct REAL, cost_r REAL, gate_json TEXT);
-CREATE INDEX IF NOT EXISTS idx_crypto_scalp_skips ON crypto_scalp_skips(account, t);
 -- ₿ PE buyer (backend/crypto/pebuy*.py): one ITM BTC put a day on Delta Exchange India, trend-filtered (BTC under the
 -- EMAs), paper by default (real only with the keys in .env and the Real switch). day = the trading day (17:30 → 17:29 IST)
 -- as YYYY-MM-DD; times unix seconds; prices USD; size in contracts (contract_value BTC each). Never deleted.
@@ -610,8 +589,6 @@ def init_db(path: Optional[str] = None) -> None:
         tips_orders_old = _migrate_tips_orders(conn)
         tips_ai_old = _migrate_tips_ai_market(conn)
         conn.executescript(SCHEMA)
-        conn.executemany("INSERT OR IGNORE INTO crypto_scalp_accounts (id, name, enabled, overrides_json, created) VALUES (?,?,0,?,strftime('%s','now'))",
-                         [("A", "5m account", "{}"), ("B", "15m account", "{}")])   # ₿ scalper v2: shipped OFF
         if tips_orders_old:
             _copy_tips_orders(conn)
         if tips_ai_old:
@@ -633,6 +610,8 @@ def init_db(path: Optional[str] = None) -> None:
         n = conn.execute("DELETE FROM guard_positions WHERE source = 'kite'").rowcount   # Kite holdings: never again
         if n:
             print(f"Removed {n} guard position(s) that came from Kite holdings (the app no longer reads them)")
+    from backend.database import archive                # ₿ once: the removed v2 scalper's tables move to data/archive.db
+    archive.migrate_scalp2(p)
     if dropped:                                         # give the ~400 MB of 5-minute candles back to the disk
         conn = sqlite3.connect(str(p), timeout=30, isolation_level=None)
         try:

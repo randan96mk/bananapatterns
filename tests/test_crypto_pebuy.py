@@ -289,7 +289,7 @@ def test_real_switch_needs_keys_and_confirm(monkeypatch):
                                         ({"target_delta": 0.5}, "between −1 and 0"), ({"stop_pct": 100}, "stop %"),
                                         ({"time_exit": "17:45"}, "before 17:30"), ({"ema_fast_tf": "7m"}, "ema_fast_tf"),
                                         ({"size": 0}, "size"), ({"days": [True] * 6}, "7 switches"), ({"nope": 1}, "not a PE buyer rule"),
-                                        ({"win_start": "12:00"}, "17:30")])
+                                        ({"win_start": "12:00"}, "17:30"), ({"usd_inr": 30}, "USD → ₹")])
 def test_rules_validation(values, why):
     with pytest.raises(ValueError, match=why):
         pb.save_rules(values)
