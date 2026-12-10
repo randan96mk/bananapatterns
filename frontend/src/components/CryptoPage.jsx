@@ -825,8 +825,8 @@ function SweepPage({ tabs }) {
   </div>;
 }
 
-// The BTC page: four sub-tabs. "scalper" (default: the v2 paper accounts), "levels & sweeps" (the pivot / sweep page above,
-// unchanged), "PE buyer" (one ITM put a day, PeBuyerPage.jsx) and "legacy 1m" (the v1 1-minute scalper's records, read-only).
+// The BTC page: four sub-tabs. "scalper" (the v2 paper accounts), "levels & sweeps" (the pivot / sweep page above,
+// unchanged), "PE buyer" (default: one ITM put a day, PeBuyerPage.jsx) and "legacy 1m" (the v1 1-minute scalper's records, read-only).
 // #/strategies/crypto/scalper · …/sweeps · …/pebuy · …/legacy; a detection id in the hash (the alert's chart button) opens the sweeps.
 const SUBS = [['scalper', 'scalper', 'paper accounts'], ['sweeps', 'levels & sweeps', 'old view'], ['pebuy', 'PE buyer', 'one put a day'], ['legacy', 'legacy 1m', 'read-only']];
 const subFromHash = () => {
@@ -835,7 +835,7 @@ const subFromHash = () => {
   return /^\d+$/.test(p[2] || '') ? 'sweeps' : SUBS.some(([k]) => k === p[2]) ? p[2] : null;
 };
 export default function CryptoPage() {
-  const [sub, setSub] = useState(() => { const h = subFromHash(); if (h) return h; try { const v = localStorage.getItem('bp.btc.sub'); return SUBS.some(([k]) => k === v) ? v : 'scalper'; } catch { return 'scalper'; } });
+  const [sub, setSub] = useState(() => subFromHash() || 'pebuy');   // PE buyer is the default; a link to a sub-tab still opens it
   useEffect(() => {
     const on = () => { const h = subFromHash(); if (h) setSub(h); };
     window.addEventListener('hashchange', on); window.addEventListener('popstate', on);
@@ -843,7 +843,6 @@ export default function CryptoPage() {
   }, []);
   const pick = (k) => {
     setSub(k);
-    try { localStorage.setItem('bp.btc.sub', k); } catch { /* private mode */ }
     const want = `#/strategies/crypto/${k}`;
     if (window.location.hash !== want) window.history.replaceState(null, '', want);
   };
