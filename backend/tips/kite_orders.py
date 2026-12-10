@@ -1019,6 +1019,7 @@ def _move_stop(client, h: dict, px: float, now: datetime, who: str, config=None)
 
 IDX_WHO = "index backstop"
 IDX_MARGIN = 0.15                              # the backstop sits 15 % past the premium expected at the index level
+IDX_FLOOR = 0.5                                # ... but never past 50 % of the entry (a far index level gives no real backstop)
 
 
 def idx_delta(h: dict, ltp: float, spot: float, now: datetime) -> float:
@@ -1041,10 +1042,15 @@ def idx_delta(h: dict, ltp: float, spot: float, now: datetime) -> float:
 
 def idx_backstop(h: dict, ltp: float, spot: float, level: float, now: datetime) -> tuple[float, float, float]:
     """(backstop, est, delta): est = the premium expected with the index at `level` (ltp − delta × the index move to
-    it, against the position); the backstop is 15 % past est (under it for a long), on the tick."""
+    it, against the position); the backstop is 15 % past est (under it for a long), on the tick, and never past
+    IDX_FLOOR of the entry (50 % under it for a long, 50 % over it for a short)."""
     dl = idx_delta(h, ltp, spot, now)
     est = float(ltp) - _sign(h) * dl * abs(float(spot) - float(level))
     raw = est * (1 - IDX_MARGIN) if _sign(h) > 0 else est * (1 + IDX_MARGIN)
+    k = h.get("kite") if isinstance(h.get("kite"), dict) else {}
+    entry = float(k.get("entry_px") or ltp or 0)
+    if entry > 0:
+        raw = max(raw, entry * (1 - IDX_FLOOR)) if _sign(h) > 0 else min(raw, entry * (1 + IDX_FLOOR))
     return max(0.05, _tick(raw)), round(est, 2), dl
 
 

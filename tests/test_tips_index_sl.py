@@ -154,3 +154,13 @@ def test_waiting_call_gets_the_index_stop_at_the_fill(pushed):
     assert "backstop" in k["log"][-1]["text"] or any("backstop" in x["text"] for x in k["log"])
     tick(c, w, {S84000: 770.0, SPOT: 84390.0}, "10:06")
     assert bk.load(hid)["kite"]["state"] == "closed"
+
+
+def test_backstop_never_past_half_the_entry():
+    from datetime import datetime
+    from backend.tips import kite_orders as ko
+    h = {"side": "BUY", "kite": {"entry_px": 800.0}}
+    bs, est, _ = ko.idx_backstop(h, 780.0, 86000.0, 84000.0, datetime(2026, 12, 10, 10, 0))
+    assert est < 400 and bs == 400.0                     # far level: est near nothing, the floor holds at 50 % of 800
+    bs2, est2, _ = ko.idx_backstop(h, 780.0, 84100.0, 84000.0, datetime(2026, 12, 10, 10, 0))
+    assert bs2 < est2 and bs2 > 400                       # near level: 15 % under the estimate, the floor unused
