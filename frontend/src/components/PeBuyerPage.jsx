@@ -49,6 +49,7 @@ function Rules({ d, busy, save, reset }) {
     <div className="pe-r pe-days"><span className="k">Trading days (off = no entry)</span><span className="pe-dsw">{(d?.days || []).map((n, i) => (
       <span key={n}><Switch on={!!days[i]} onChange={(x) => set('days', days.map((y, j) => (j === i ? x : y)))} title={n} /><small>{n}</small></span>))}</span></div>
     <div className="pe-r"><span className="k">Trades a day · open at once</span>{inp('max_trades_day')}{inp('max_open')}</div>
+    <div className="pe-r"><span className="k">USD → ₹</span>{inp('usd_inr')}</div>
     <div className="pe-r"><span className="k">Capital ($)</span>{inp('capital_usd')}
       <button type="button" className="btn small" disabled={busy || !dirty} onClick={go}>Save</button>
       <button type="button" className="btn ghost small" disabled={busy} onClick={back}>Reset</button></div>

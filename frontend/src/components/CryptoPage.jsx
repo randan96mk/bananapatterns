@@ -5,7 +5,6 @@ import { cssVar, useTheme } from '../theme';
 import { useIsPhone } from '../useMedia';
 import { ampm } from '../timefmt';
 import { Head, Chip, Panel, FixedTable, Cards, Card, Seg, Switch, Tag, AiTag } from './ui2';
-import ScalperPage from './ScalperPage';
 import ScalperLegacy from './ScalperLegacy';
 import PeBuyerPage from './PeBuyerPage';
 
@@ -825,10 +824,10 @@ function SweepPage({ tabs }) {
   </div>;
 }
 
-// The BTC page: four sub-tabs. "scalper" (the v2 paper accounts), "levels & sweeps" (the pivot / sweep page above,
-// unchanged), "PE buyer" (default: one ITM put a day, PeBuyerPage.jsx) and "legacy 1m" (the v1 1-minute scalper's records, read-only).
-// #/strategies/crypto/scalper · …/sweeps · …/pebuy · …/legacy; a detection id in the hash (the alert's chart button) opens the sweeps.
-const SUBS = [['scalper', 'scalper', 'paper accounts'], ['sweeps', 'levels & sweeps', 'old view'], ['pebuy', 'PE buyer', 'one put a day'], ['legacy', 'legacy 1m', 'read-only']];
+// The BTC page: three sub-tabs. "levels & sweeps" (the pivot / sweep page above, unchanged), "PE buyer" (default: one ITM
+// put a day, PeBuyerPage.jsx) and "legacy 1m" (the v1 1-minute scalper's records, read-only). #/strategies/crypto/sweeps ·
+// …/pebuy · …/legacy (an old …/scalper link opens the default); a detection id in the hash (the alert's chart button) opens the sweeps.
+const SUBS = [['sweeps', 'levels & sweeps', 'old view'], ['pebuy', 'PE buyer', 'one put a day'], ['legacy', 'legacy 1m', 'read-only']];
 const subFromHash = () => {
   const p = window.location.hash.replace(/^#\/?/, '').split('/');
   if (p[1] !== 'crypto') return null;
@@ -848,5 +847,5 @@ export default function CryptoPage() {
   };
   const tabs = <div className="subtabs scx-tabs" role="tablist">{SUBS.map(([k, l, m]) => <button key={k} type="button" role="tab" aria-selected={sub === k}
     className={sub === k ? 'on' : ''} onClick={() => pick(k)}>{l}{m && <span className="m">{m}</span>}</button>)}</div>;
-  return sub === 'sweeps' ? <SweepPage tabs={tabs} /> : sub === 'pebuy' ? <PeBuyerPage tabs={tabs} /> : sub === 'legacy' ? <ScalperLegacy tabs={tabs} /> : <ScalperPage tabs={tabs} />;
+  return sub === 'sweeps' ? <SweepPage tabs={tabs} /> : sub === 'legacy' ? <ScalperLegacy tabs={tabs} /> : <PeBuyerPage tabs={tabs} />;
 }

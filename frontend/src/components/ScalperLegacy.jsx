@@ -378,7 +378,7 @@ export default function ScalperLegacy({ tabs }) {
     <Head title="₿ BTC" right={<Chip title="the v1 1-minute engine: its records only, nothing runs here">legacy 1m · read-only</Chip>}>
       <span className="muted small">BTCUSD perpetual · Delta Exchange · IST</span></Head>
     {tabs}
-    <div className="rbanner">The v1 1-minute scalper's records, kept readable. It no longer trades: the scalper tab runs the two paper accounts.</div>
+    <div className="rbanner">The v1 1-minute scalper's records, kept readable. It no longer trades.</div>
     {!d && loadErr && <div className="rbanner warn">The v1 records are not on this server ({loadErr}).</div>}
     <h4 className="scx-h">chart · 1 min</h4>
     <div className="rpanel scx-cp">

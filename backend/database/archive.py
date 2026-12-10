@@ -89,7 +89,7 @@ def _cutoff(config: AppConfig, now: datetime, table: Optional[str] = None):
     return (now.date() - timedelta(days=int(days))).isoformat()
 
 
-def _ensure_table(conn, table: str) -> list[str]:
+def _ensure_table(conn, table: str, col: Optional[str] = None) -> list[str]:
     """The archive copy of `table` (same CREATE TABLE text, plus an index on the time column); columns added to the
     live table since are added to the archive too. Returns the live column names."""
     sql = conn.execute("SELECT sql FROM main.sqlite_master WHERE type = 'table' AND name = ?", (table,)).fetchone()
@@ -101,7 +101,7 @@ def _ensure_table(conn, table: str) -> list[str]:
     mark = WIDENED.get(table)
     if old and mark and mark in sql[0] and mark not in (old[0] or ""):
         cols = [r[1] for r in conn.execute(f"PRAGMA a.table_info({table})")]
-        conn.execute(f"DROP INDEX IF EXISTS a.idx_arch_{table}_{TABLES[table][0]}")
+        conn.execute(f"DROP INDEX IF EXISTS a.idx_arch_{table}_{col or TABLES[table][0]}")
         conn.execute(f"ALTER TABLE a.{table} RENAME TO {table}_pre_widen")
         conn.execute(create)
         names = ", ".join(f'"{c}"' for c in cols)
@@ -109,7 +109,7 @@ def _ensure_table(conn, table: str) -> list[str]:
         if conn.execute(f"SELECT COUNT(*) FROM a.{table}").fetchone()[0] >= conn.execute(f"SELECT COUNT(*) FROM a.{table}_pre_widen").fetchone()[0]:
             conn.execute(f"DROP TABLE a.{table}_pre_widen")
     conn.execute(create)
-    col = TABLES[table][0]
+    col = col or TABLES[table][0]
     conn.execute(f"CREATE INDEX IF NOT EXISTS a.idx_arch_{table}_{col} ON {table}({col})")
     live = [r[1] for r in conn.execute(f"PRAGMA main.table_info({table})")]
     have = {r[1] for r in conn.execute(f"PRAGMA a.table_info({table})")}
@@ -307,3 +307,87 @@ def health_row(config: AppConfig, today: Optional[date] = None) -> dict:
     return {"key": "archive", "name": "Archive", "ok": True, "warn": age > 10,
             "state": f"{age} d ago · {last.get('moved', 0)} rows moved" if age else f"today · {last.get('moved', 0)} rows moved",
             "detail": f"live {last.get('live_mb')} MB · archive {last.get('archive_mb')} MB", "at": last["at"]}
+
+
+# ₿ the v2 BTC scalper ("scalper · paper accounts") was removed (Dec 2026): its tables MOVE whole to the archive, once
+SCALP2_TABLES = {"crypto_scalp_accounts": "id", "crypto_scalp_trades": "id", "crypto_scalp_skips": "t"}   # table -> indexed column
+SCALP2_KEY = "migrated.scalp2_archive"
+
+
+def _seed_pebuy_usd_inr(conn) -> None:
+    """Account A's overridden USD → ₹ becomes the PE buyer's saved rule (only when the PE buyer has none saved yet)."""
+    try:
+        row = conn.execute("SELECT overrides_json FROM main.crypto_scalp_accounts WHERE id = 'A'").fetchone()
+        v = float(json.loads(row[0] or "{}").get("usd_inr")) if row else None
+    except (sqlite3.Error, TypeError, ValueError, AttributeError):
+        return
+    if v is None or not 50 <= v <= 200:
+        return
+    r = conn.execute("SELECT value FROM main.crypto_pe_config WHERE key = 'rules'").fetchone()
+    try:
+        saved = json.loads(r[0]) if r else {}
+    except ValueError:
+        saved = {}
+    if not isinstance(saved, dict) or "usd_inr" in saved:
+        return
+    saved["usd_inr"] = v
+    conn.execute("INSERT INTO main.crypto_pe_config (key, value, updated) VALUES ('rules', ?, strftime('%s','now')) "
+                 "ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated = excluded.updated", (json.dumps(saved),))
+    logger.info("₿ PE buyer: USD → ₹ %s carried over from the removed scalper's account A", v)
+
+
+def migrate_scalp2(live: Path) -> Optional[dict]:
+    """Once (app_settings SCALP2_KEY): every row of the removed v2 scalper's tables is copied to archive.db (next to the
+    live DB, same table names), checked row for row, and only then are the live tables dropped. Any failure: a warning,
+    nothing dropped, tried again on the next start. Returns {table: rows archived}, or None when there was nothing to do."""
+    live = Path(live)
+    conn = sqlite3.connect(str(live), timeout=30, isolation_level=None)   # explicit BEGIN / COMMIT (ATTACH needs no open transaction)
+    conn.row_factory = sqlite3.Row
+    try:
+        conn.execute("PRAGMA busy_timeout=30000")
+        if get_setting(conn, SCALP2_KEY):
+            return None
+        have = [t for t in SCALP2_TABLES
+                if conn.execute("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?", (t,)).fetchone()]
+        if have:
+            if "crypto_scalp_accounts" in have:
+                conn.execute("BEGIN IMMEDIATE")
+                _seed_pebuy_usd_inr(conn)
+                conn.execute("COMMIT")
+            moved = {}
+            conn.execute("ATTACH DATABASE ? AS a", (str(live.parent / "archive.db"),))
+            try:
+                conn.execute("BEGIN IMMEDIATE")
+                try:
+                    for t in have:
+                        cols = _ensure_table(conn, t, SCALP2_TABLES[t])
+                        names = ", ".join(f'"{c}"' for c in cols)
+                        conn.execute(f"INSERT OR IGNORE INTO a.{t} ({names}) SELECT {names} FROM main.{t}")
+                        missing = conn.execute(f"SELECT COUNT(*) FROM (SELECT {names} FROM main.{t} EXCEPT SELECT {names} FROM a.{t})").fetchone()[0]
+                        if missing:
+                            raise sqlite3.DatabaseError(f"{t}: {missing} row(s) not in the archive")
+                        moved[t] = conn.execute(f"SELECT COUNT(*) FROM main.{t}").fetchone()[0]
+                    conn.execute("COMMIT")
+                except Exception:
+                    conn.execute("ROLLBACK")
+                    raise
+            finally:
+                conn.execute("DETACH DATABASE a")
+            conn.execute("BEGIN IMMEDIATE")                # the copies are committed: now the live tables go
+            for t in have:
+                conn.execute(f"DROP TABLE IF EXISTS main.{t}")
+            set_setting(conn, SCALP2_KEY, json.dumps(moved))
+            conn.execute("COMMIT")
+            logger.info("₿ removed scalper v2: moved to archive.db and dropped: %s", moved)
+            return moved
+        set_setting(conn, SCALP2_KEY, "{}")
+        return None
+    except Exception as exc:                               # never dropped without its copy; the next start tries again
+        logger.warning("₿ removed scalper v2: archiving its tables failed (%s); kept in the live DB, retried next start", exc)
+        try:
+            conn.execute("ROLLBACK")
+        except sqlite3.Error:
+            pass
+        return None
+    finally:
+        conn.close()

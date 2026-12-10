@@ -232,15 +232,6 @@ export const scalpExportUrl = ({ session, days } = {}) => `/api/crypto/scalp/exp
 export const scalpCandles = (n = 180, id) => req('GET', `/api/crypto/scalp/candles?n=${encodeURIComponent(n)}${id != null ? `&id=${encodeURIComponent(id)}` : ''}`);
 export const scalpSettings = (values) => req('PUT', '/api/crypto/scalp/settings', values);
 export const scalpFlat = () => req('POST', '/api/crypto/scalp/flat');
-// ₿ BTC scalper v2: two paper accounts (A, B), each with its own timeframe · stream topic "crypto_scalp2" carries the GET payload
-export const getScalp2 = () => req('GET', '/api/crypto/scalp2');
-export const scalp2Report = (account, period = '7d') => req('GET', `/api/crypto/scalp2/report?account=${encodeURIComponent(account)}&period=${encodeURIComponent(period)}`);
-export const scalp2Compare = (period = '7d') => req('GET', `/api/crypto/scalp2/compare?period=${encodeURIComponent(period)}`);
-export const scalp2Candles = (account, n = 200, id) => req('GET', `/api/crypto/scalp2/candles?account=${encodeURIComponent(account)}&n=${encodeURIComponent(n)}${id != null ? `&id=${encodeURIComponent(id)}` : ''}`);
-export const scalp2Settings = (body) => req('PUT', '/api/crypto/scalp2/settings', body);   // {account, values} or {account, reset: true}
-export const scalp2Account = (account, enabled) => req('PUT', '/api/crypto/scalp2/account', { account, enabled });
-export const scalp2Flat = (account) => req('POST', '/api/crypto/scalp2/flat', { account });
-export const scalp2ExportUrl = ({ account, days = 7 } = {}) => `/api/crypto/scalp2/export.csv?account=${encodeURIComponent(account || 'A')}&days=${encodeURIComponent(days)}`;
 // ₿ PE buyer: one ITM BTC put a day (paper by default) · stream topic "crypto_pebuy" carries the state payload
 export const getPeBuy = () => req('GET', '/api/crypto/pebuy/state');
 export const peBuyRules = (body) => req('PUT', '/api/crypto/pebuy/rules', body);   // {values} or {reset: true}

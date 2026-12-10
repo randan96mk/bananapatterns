@@ -88,13 +88,6 @@ async def lifespan(app: FastAPI):
             state.crypto.start()
     except Exception:
         logger.exception("Crypto feed start failed")
-    try:                                  # ₿ scalper v2: one thread for both paper accounts, idle until one is switched on (PAPER only);
-        from backend.crypto import scalp2 as crypto_scalp2   # v1's 1-minute ScalperService is no longer started (its records stay readable)
-        state.scalper2 = crypto_scalp2.Scalp2Service(state)
-        if os.getenv("BP_NO_CRYPTO") != "1":
-            state.scalper2.start()
-    except Exception:
-        logger.exception("Crypto scalper v2 start failed")
     try:                                  # ₿ PE buyer: one thread, idle until Enabled or a put is open (paper unless Real + keys)
         from backend.crypto import pebuy as crypto_pebuy
         state.pebuy = crypto_pebuy.PeBuy(state)
@@ -143,8 +136,6 @@ async def lifespan(app: FastAPI):
         state.crypto.stop()
     if getattr(state, "scalper", None) is not None:
         state.scalper.stop()
-    if getattr(state, "scalper2", None) is not None:
-        state.scalper2.stop()
     if tips_reader.READER is not None:
         tips_reader.READER.stop()
     logger.info("Banana Patterns backend stopped")
