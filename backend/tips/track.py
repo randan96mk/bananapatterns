@@ -711,6 +711,13 @@ def stop_tile(h: dict) -> Optional[dict]:
     rev = bk.stop_rev(h)
     if not src:
         return {"value_text": None, "sub": None, "cls": "", "src": None, "chip": None, "chip_tone": None, "rev": rev, "settable": settable}
+    if st.get("index"):                                   # 🛑 the channel's index stop: the premium figure struck beside it
+        ix = st["index"]
+        bs = (k.get("idx") or {}).get("backstop")
+        sub = f"the app exits on any {ix.get('index') or 'index'} trade {'at or above' if ix.get('dir') == 'above' else 'at or below'} {pl.fmt(ix.get('value'))}" \
+            + (f" · backstop {pl.fmt(bs)} on Kite" if bs is not None else "")
+        return {"value_text": pl.idx_text(ix), "was_text": pl.fmt(st.get("value")) if st.get("value") is not None else None, "sub": sub,
+                "cls": "", "src": src, "chip": None, "chip_tone": None, "rev": rev, "settable": settable}
     if st.get("kind") == "spot":
         return {"value_text": None, "sub": None, "cls": "", "src": src, "chip": None, "chip_tone": None, "rev": rev, "settable": settable}
     hist = [x for x in (st.get("hist") or []) if x.get("value") is not None]

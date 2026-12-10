@@ -205,6 +205,17 @@ def ingest(config, channel: str, post_id: int, posted_at, text: str, has_media: 
                     out["push"] = out["push_if_unheld"]
             except Exception:
                 logger.exception("Tips: the channel's SL not applied")
+        if out.get("index_stop") is not None and out.get("hint_id"):     # 🛑 the channel's index SL: the Kite lock next
+            at = datetime.fromisoformat(out["at"])
+            fresh = (datetime.now(IST) - at).total_seconds() <= PUSH_MAX_AGE_S
+            try:
+                from backend.tips import kite_orders as ko
+                ln = bk.index_stop(config, out["hint_id"], out["index_stop"], text, at, client=client,
+                                   kite=fresh and ko.mode(config) != "off", notify=push and fresh and source in ("live", "preview"))
+                if ln:
+                    out["line"] = ln
+            except Exception:
+                logger.exception("Tips: the channel's index SL not applied")
         if out.get("match_size") and out.get("hint_id"):     # 📏 the channel's size after the fill (kite_match_size, opt-in)
             _match_after(config, client, out, text, push)
         live = out.get("new") and source in ("live", "preview")
@@ -356,7 +367,10 @@ def ingest(config, channel: str, post_id: int, posted_at, text: str, has_media: 
             tk = tsl_kept(h, act) if live_fu else None       # 🪜 "tsl 569" under the stop 580: never loosened, kept
             if tk:
                 act = {"action": "note", "tsl_kept": act.get("value")}
-            cst = channel_stop_of(h, text, posted, act)      # 🛑 the channel's SL over a provisional / your stop
+            ixv = pl.index_stop(h, text) if live_fu and not repeat and act.get("action") in ("stop", "price", "note") else None
+            if ixv is not None:                              # 🛑 10 Dec: "sl keep at 84400 cash level": an index stop (book.index_stop)
+                act = {"action": "stop", "value": ixv, "spot": True, "index": True}
+            cst = None if ixv is not None else channel_stop_of(h, text, posted, act)    # 🛑 the channel's SL over a provisional / your stop
             typo = tk                                        # 🛑 an SL on the wrong side of the entry / the fill: not applied
             tv = cst if cst is not None else (act.get("value") if act.get("action") == "stop" and not act.get("spot") else None)
             if live_fu and tv is not None:
@@ -377,6 +391,11 @@ def ingest(config, channel: str, post_id: int, posted_at, text: str, has_media: 
             elif ei:
                 bk.event(h, posted, f'channel: "{text[:80]}" · {ei}', "channel")
                 line = ei
+            elif ixv is not None:                            # applied after the post is stored (book.index_stop, the Kite lock)
+                if done:
+                    bk.event(h, posted, f'channel: "{text[:80]}" · {done}', "channel")
+                line = done or f"the channel's SL {pl.idx_text({'index': h.get('symbol'), 'value': ixv})}"
+                out["index_stop"] = ixv
             elif typo:
                 a0 = act.get("action")
                 main = done or (bk.channel_action(config, h, act, text, now, conn=conn) if a0 not in (None, "price", "note", "stop") else None)
@@ -417,11 +436,13 @@ def ingest(config, channel: str, post_id: int, posted_at, text: str, has_media: 
             out["line"] = line
             out["act"], out["text"], out["at"] = act, text, posted.isoformat(timespec="seconds")
             out["plan_line"] = filled
-            out["quiet"] = quiet_followup(config, h, act, text, line, bool(filled or cst is not None or sz or fix or ms or typo or ei or kept))
+            out["quiet"] = quiet_followup(config, h, act, text, line, bool(filled or cst is not None or ixv is not None or sz or fix or ms or typo or ei or kept))
             if push and source in ("live", "preview") and config.tips.push_followups and not out["quiet"]:
                 from backend.alerts import messages as msg
                 fu = (f"tips|fu|{channel}|{post_id}", msg.tips_followup(h, text, line, now, act))
-                if out.get("channel_stop") is None:
+                if out.get("index_stop") is not None:        # 🛑 book.index_stop pushes its own line
+                    pass
+                elif out.get("channel_stop") is None:
                     out["push"] = fu
                 elif out.get("stop_with"):                   # ONE line: the main action · SL 500 → 480 (after the Kite step)
                     out["push_with_stop"] = fu
@@ -515,7 +536,8 @@ def kite_after(config, client, out: dict, push: bool = True, fold: Optional[str]
         loud = push and not out.get("quiet")               # 🔕 a quiet follow-up (push_level normal): the card log only
         if out.get("kind") == "follow_up" and out.get("hint_id") and out.get("corrected"):
             ka.on_edited(config, client, out["hint_id"], out["corrected"], now, notify=loud, why="the channel's correction")
-        if out.get("kind") == "follow_up" and out.get("hint_id") and out.get("act") and (out.get("channel_stop") is None or out.get("stop_with")):
+        if out.get("kind") == "follow_up" and out.get("hint_id") and out.get("act") and (out.get("channel_stop") is None or out.get("stop_with")) \
+                and out.get("index_stop") is None:
             kline = ka.on_followup(config, client, out["hint_id"], out["act"], out.get("text") or "", now, notify=loud)
             try:                                           # 🤖 the AI second opinion (informational: never acts)
                 from backend.tips import kite_check as kc
@@ -757,6 +779,16 @@ def channel_stop_of(h: dict, text: str, posted: datetime, act: Optional[dict]) -
     src = pl.stop_src(h.get("stop"))
     if src in pl.REPLACEABLE and a == "stop" and not act.get("spot") and act.get("value") is not None:
         return float(act["value"])
+    if (h.get("stop") or {}).get("index") and h.get("status") not in ("closed", "expired", "skipped") \
+            and (h.get("kite") or {}).get("state") != "closed":   # 🛑 an index stop in force: the latest premium SL replaces it
+        if a == "stop" and not act.get("spot") and act.get("value") is not None:
+            return float(act["value"])                  # "revise sl 760"
+        if a == "trail" and act.get("cost") and fill_px(h) is not None:
+            return fill_px(h)                           # "tsl at cost"
+        st = dc.decode(text, posted).get("stop") or {}
+        if a not in PLAN_SKIP_ACTIONS and st.get("kind") == "premium" and st.get("value") is not None and not dc.looks_like_hint(dc.decode(text, posted), text):
+            return float(st["value"])                   # "sl 750" / "sl 720" (the same figure: still a switch back)
+        return None
     if src is None or a in PLAN_SKIP_ACTIONS or (src not in pl.REPLACEABLE and a in ("stop", "repeat")):
         return None
     d = dc.decode(text, posted)

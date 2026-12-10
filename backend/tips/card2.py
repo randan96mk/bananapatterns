@@ -313,6 +313,10 @@ def _stop_step(h: dict, k: dict, tile: Optional[dict], cb: dict, now: datetime) 
             t = tstamp(moves[-1].get("t") or moves[-1].get("at"), now)
         sl = (k.get("legs") or {}).get("stop") or {}
         f = cb.get("trade_facts") or {}
+        if ks == "entered" and k.get("idx"):             # 🛑 the channel's index stop: "SL SENSEX 84,400 (index) · backstop 610 on Kite"
+            bs = (k["idx"] or {}).get("backstop")
+            return _step("stop", tstamp(k["idx"].get("at"), now), f"SL {pl.idx_text(k['idx'])}",
+                         "watched by the app" + (f" · backstop {pl.fmt(bs)} on Kite" if bs is not None else ""), "", sl.get("status") in ko.LIVE, **extra)
         if ks == "closed":
             if sl.get("status") == "complete":
                 sub, tone = f"hit · sold {pl.fmt(sl.get('filled_px'))}", "down"

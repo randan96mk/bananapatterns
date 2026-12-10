@@ -738,7 +738,8 @@ def place_entry(config, client, hid: int, lots: Optional[int] = None, by: str = 
         for leg in ("entry", "stop", "t1", "t2", "t3", "exit"):
             k["legs"].pop(leg, None)
         k.update(lots=n, qty=qty, qty_open=0, entry_px=None, stop_px=premium_stop(h), auto_rest=bool(auto_rest), reason=None,
-                 by=by, day=now.date().isoformat(), arm=None, entry_at=None, stop_moves=[], check=None, entry_by_activation=False)
+                 by=by, day=now.date().isoformat(), arm=None, entry_at=None, stop_moves=[], check=None, entry_by_activation=False,
+                 idx=({**(h.get("stop") or {})["index"], "backstop": None} if (h.get("stop") or {}).get("index") else None))
         try:                                            # 📏 the size cell as it was when armed (the mode may change later)
             k["sizing"] = sizing.cell(config, h, bk.last_ltp(h), lots=n)
         except Exception:
@@ -1009,7 +1010,104 @@ def _move_stop(client, h: dict, px: float, now: datetime, who: str, config=None)
     leg.update(trigger=px, price=kw["price"], type="SL")
     k["stop_px"] = px
     k.setdefault("stop_moves", []).append({"t": now.isoformat(timespec="seconds"), "to": px, "who": who})
+    if who != IDX_WHO:                                   # 🛑 any premium stop replaces the index stop: the watch stops
+        k.pop("idx", None)
     _log(k, now, f"Kite: stop moved to {pl.fmt(px)} ({who})")
+
+
+# --- 🛑 the channel's index-level SL ("sl keep at 84400 cash level", 10 Dec) -----------------------------------------------
+
+IDX_WHO = "index backstop"
+IDX_MARGIN = 0.15                              # the backstop sits 15 % past the premium expected at the index level
+
+
+def idx_delta(h: dict, ltp: float, spot: float, now: datetime) -> float:
+    """|delta| of the option from its LTP (backend/options/greeks, Black-Scholes off the price), else 0.5."""
+    try:
+        from datetime import date as _date
+        from backend.options import greeks as gk
+        exp = _date.fromisoformat(str(h["expiry"])[:10])
+        n, d = 0, now.date() + timedelta(days=1)
+        while d <= exp:
+            n += int(pl.trading_day(d, h.get("exchange")))
+            d += timedelta(days=1)
+        _, dl = gk.iv_and_delta(float(ltp), float(spot), float(h["strike"]), gk.time_to_expiry(n, now.time()), h["opt_type"])
+        if dl:
+            return abs(float(dl))
+    except Exception:
+        pass
+    return 0.5
+
+
+def idx_backstop(h: dict, ltp: float, spot: float, level: float, now: datetime) -> tuple[float, float, float]:
+    """(backstop, est, delta): est = the premium expected with the index at `level` (ltp − delta × the index move to
+    it, against the position); the backstop is 15 % past est (under it for a long), on the tick."""
+    dl = idx_delta(h, ltp, spot, now)
+    est = float(ltp) - _sign(h) * dl * abs(float(spot) - float(level))
+    raw = est * (1 - IDX_MARGIN) if _sign(h) > 0 else est * (1 + IDX_MARGIN)
+    return max(0.05, _tick(raw)), round(est, 2), dl
+
+
+def idx_hit(ix: Optional[dict], spot: Optional[float]) -> bool:
+    """The index traded at or through the stop's level (long CE: ≤ · long PE: ≥)."""
+    if not ix or spot is None or ix.get("value") is None:
+        return False
+    return spot >= float(ix["value"]) if ix.get("dir") == "above" else spot <= float(ix["value"])
+
+
+def index_to(config, client, h: dict, ix: dict, now: datetime) -> Optional[str]:
+    """🛑 The index stop on Kite: k["idx"] (the app watches the index; Syncer tick → exit at market). Armed: kept for
+    the fill (the backstop is set then). Entered: the resting SL is modified to the backstop (only ever further away
+    while an index stop stays active). The Kite line, or None. The caller holds _LOCK and saves the kite JSON."""
+    k = kstate(h)
+    if k["state"] in ARMED:
+        k["idx"] = {**ix, "backstop": None}
+        text = f"Kite: SL {pl.idx_text(ix)} · the app watches the index · the backstop is set on the fill"
+        _log(k, now, text)
+        return text
+    if k["state"] != "entered":
+        return None
+    prev = k.get("idx") or {}
+    leg = k["legs"].get("stop") or {}
+    ltp, spot = bk.last_ltp(h), index_ltp(h, client)
+    if ltp is None or spot is None:
+        k["idx"] = {**ix, "backstop": prev.get("backstop")}
+        text = f"Kite: SL {pl.idx_text(ix)} · watched by the app · backstop not moved (no quote)"
+        _log(k, now, text)
+        return text
+    bs, est, dl = idx_backstop(h, ltp, spot, float(ix["value"]), now)
+    if prev.get("backstop") is not None:                 # only ever further away while the index stop is active
+        bs = min(bs, float(prev["backstop"])) if _sign(h) > 0 else max(bs, float(prev["backstop"]))
+    cur = leg.get("trigger")
+    if leg.get("status") in LIVE and (cur is None or float(cur) != bs):
+        _move_stop(client, h, bs, now, IDX_WHO, config)
+    k["idx"] = {**ix, "backstop": bs, "est": est, "delta": round(dl, 3)}
+    text = (f"Kite: SL {pl.idx_text(ix)} · backstop {pl.fmt(bs)} on Kite" + (f" (was {pl.fmt(cur)})" if cur is not None and float(cur) != bs else "")
+            + f" · est {pl.fmt(est)} at the level (delta {dl:.2f})")
+    _log(k, now, text)
+    return text
+
+
+def idx_watch(config, client, h: dict, now: datetime, notify: bool = True) -> Optional[str]:
+    """🛑 One tick of the index stop on an open Kite position: the index quote at or through the level → the whole
+    open quantity out through the exit path (the channel's "exit": resting orders cancelled, MARKET, logged, pushed).
+    The line, or None."""
+    k = kstate(h)
+    ix = k.get("idx")
+    if not ix or (k["legs"].get("exit") or {}).get("status") in LIVE:
+        return None
+    spot = index_ltp(h, client)
+    if not idx_hit(ix, spot):
+        return None
+    why = f"index stop {pl.idx_text(ix)} hit · {ix.get('index') or 'index'} {pl.fmt(spot)}"
+    k["exit_why"] = why
+    save_kite(h)
+    exit_now(config, client, h["id"], now=now, by="auto" if k.get("by") == "auto" else "app", notify=False, why=why)
+    h2 = bk.load(h["id"]) or h
+    line = f"{pfx(h2)}#{h['id']} {why} · exit {exit_side(h2)} {kstate(h2)['qty_open']} MARKET · resting orders cancelled"
+    if notify:
+        _push(config, f"tips|kite|{h['id']}|idx|{now.isoformat(timespec='seconds')}", line)
+    return line
 
 
 def stop_to(config, client, h: dict, px: float, now: datetime, who: str) -> Optional[str]:
@@ -1022,6 +1120,8 @@ def stop_to(config, client, h: dict, px: float, now: datetime, who: str) -> Opti
     px = float(px)
     old = k.get("stop_px")
     if k["state"] in ARMED:
+        if k.pop("idx", None) is not None:              # 🛑 a premium SL replaces a stored index stop
+            old = None
         if old is not None and float(old) == px:
             return None
         k["stop_px"] = px
@@ -1035,6 +1135,7 @@ def stop_to(config, client, h: dict, px: float, now: datetime, who: str) -> Opti
         cur = leg.get("trigger")
         if cur is not None and float(cur) == px:      # idempotent: the resting SL already sits there
             k["stop_px"] = px
+            k.pop("idx", None)                          # 🛑 a premium SL at the backstop's figure still ends the index stop
             return None
         ltp = bk.last_ltp(h)
         if ltp is not None and ((_sign(h) > 0 and px >= ltp) or (_sign(h) < 0 and px <= ltp)):
@@ -1736,10 +1837,18 @@ def _apply(config, client, h: dict, rs: list[dict], now: datetime) -> list[str]:
             text = f"{P}#{hid} entry filled {pl.fmt(fpx)} ×{fq} ({lot_n} lot{'s' if lot_n != 1 else ''})"
             if k.get("auto_rest") and not killed():
                 trig = k.get("stop_px") if k.get("stop_px") is not None else premium_stop(h)
+                ix = k.get("idx")
+                spot = index_ltp(h, client) if ix and fpx is not None else None
+                if spot is not None:                    # 🛑 an index stop stored before the fill: the SL rests at its backstop
+                    bs, est, dl = idx_backstop(h, float(fpx), spot, float(ix["value"]), now)
+                    trig = k["stop_px"] = bs
+                    k["idx"] = {**ix, "backstop": bs, "est": est, "delta": round(dl, 3)}
                 wrong = trig is not None and fpx is not None and \
                     ((float(trig) >= float(fpx)) if _sign(h) > 0 else (float(trig) <= float(fpx)))
                 s = None if wrong else _try(_place_stop, config, client, h, now, "app")
-                if s:
+                if s and k.get("idx"):
+                    text += f" · SL {pl.idx_text(k['idx'])} · backstop {pl.fmt(s['trigger'])} on Kite"
+                elif s:
                     text += f" · SL {pl.fmt(s['trigger'])} placed"
                 elif premium_stop(h) is None:
                     text += " · spot stop: watched by the app, exit by hand"
@@ -2181,6 +2290,10 @@ def watch_one(config, client, h: dict, now: datetime, notify: bool = True) -> Op
     legs = k["legs"]
     if any((legs.get(x) or {}).get("status") in LIVE for x in ("exit",) + TARGET_LEGS):
         return None                                      # an exit already working: its fill decides
+    if k.get("idx"):                                     # 🛑 the channel's index stop first
+        ln = idx_watch(config, client, h, now, notify)
+        if ln:
+            return ln
     nt = next_target(config, h)
     if not nt:
         return None

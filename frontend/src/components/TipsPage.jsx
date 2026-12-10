@@ -63,6 +63,7 @@ export function entryText(e, ltp, status, noKind) {
   return (status === 'new' || status === 'waiting') && isNum(ltp) && lv !== 'spot' ? `${base} · now ${px(ltp)}` : base;
 }
 export function stopText(s) {
+  if (s && typeof s === 'object' && s.index && isNum(s.index.value)) return `${s.index.index || 'index'} ${px(s.index.value)} (index)`;
   if (!s || typeof s !== 'object' || s.kind === 'none' || !isNum(s.value)) return 'no usable stop';
   return s.kind === 'spot' ? `spot ${px(s.value)} (15-min close)` : px(s.value);
 }
@@ -115,7 +116,7 @@ function StopCell({ h, onDone }) {
   return <div className={`stc ${t?.cls || ''}`} title={[val, t?.sub].filter(Boolean).join('\n')}>
     <div className="kk"><span>stop{isAi(h, 'stop') && <AiTag title="filled by the local model from the post's own text" />}</span>
       {openBtn}</div>
-    <b className={val === 'no usable stop' ? 'warn' : ''}><span className="v">{val}</span></b>
+    <b className={val === 'no usable stop' ? 'warn' : ''}>{t?.was_text && <><s className="was">{t.was_text}</s> </>}<span className="v">{val}</span></b>
     {edit == null ? (t?.sub && <div className="s1">{t.sub}</div>) : box}
     {err && <div className="s1 down">{err}</div>}
   </div>;

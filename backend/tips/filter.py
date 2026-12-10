@@ -338,7 +338,7 @@ S_GENERAL = re.compile(r"\b(?:all|any)\s+(?:the\s+)?(?:trades|calls|positions)\b
 
 
 def strong_kind(text: str) -> Optional[str]:
-    """result | book | avoid | active | wait | either | None."""
+    """result | book | stop | avoid | active | wait | either | None."""
     low = (text or "").lower().replace("’", "'")
     if not low.strip() or S_GENERAL.search(low):
         return None
@@ -348,6 +348,9 @@ def strong_kind(text: str) -> Optional[str]:
         return "result"
     if S_BOOK.search(low):
         return "book"
+    ix = pl.IDX_SL_RE.search(low)
+    if ix and ix.group(2):                              # 🛑 10 Dec: "sl keep at 84400 cash level" (not a reply): the trade's stop
+        return "stop"
     if pl.AVOID_RE.search(low):
         return "avoid"
     if S_CMP.search(low) and not pl.ACTIVE_WORDS.search(low) and pl.WAIT_WORDS.search(low) and len(re.findall(r"\w+", low)) <= 12:
@@ -377,7 +380,7 @@ def strong_followup(text: str, hints: list[dict], posted: Optional[datetime] = N
     if k == "either":
         pair = either_pair(hs, posted)
         return pair[1] if pair else None
-    if k in ("result", "book"):
+    if k in ("result", "book", "stop"):
         pick = [h for h in hs if engaged(h)] or [h for h in hs if not stopped(h)] or hs
     elif k == "active" and bare_cmp(text):
         return cmp_pick(hs)

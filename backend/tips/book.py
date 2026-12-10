@@ -714,8 +714,9 @@ def channel_stop(config, hid: int, value, text: str, now: datetime, client=None,
             return None
         st = h.get("stop") or {}
         osrc = pl.stop_src(st)
-        revise = osrc == "channel" or (with_ is not None and osrc is not None)
-        if (osrc not in pl.REPLACEABLE and not revise) or (revise and float(st["value"]) == v):
+        ix = st.get("index")                            # 🛑 an index stop in force: any premium SL replaces it (even the same figure)
+        revise = osrc == "channel" or (with_ is not None and osrc is not None) or bool(ix)
+        if (osrc not in pl.REPLACEABLE and not revise) or (revise and float(st["value"]) == v and not ix):
             return None
         k = ko.kstate(h)
         what = f"stop {pl.fmt(st.get('value'))} (provisional)" if osrc == "provisional" else f"your {pl.fmt(st.get('value'))}"
@@ -737,6 +738,10 @@ def channel_stop(config, hid: int, value, text: str, now: datetime, client=None,
             ko.save_kite(h)
         line = (f"channel SL {pl.fmt(st.get('value'))} → {pl.fmt(v)}" + (f" ({with_})" if with_ else "")) if revise \
             else f"{what} → {pl.fmt(v)} (the channel's)"
+        if ix:
+            line = f"SL → {pl.fmt(v)} · was {pl.idx_text(ix)}" + (f" ({with_})" if with_ else "")
+            if kite and ko.kstate(h).pop("idx", None) is not None:      # the index watch stops (Kite modified above)
+                ko.save_kite(h)
 
         def apply(x: dict) -> None:
             if pl.stop_src(x.get("stop")) not in pl.REPLACEABLE and not revise:
@@ -756,6 +761,63 @@ def channel_stop(config, hid: int, value, text: str, now: datetime, client=None,
         push(config, f"tips|stop|{hid}|{now.isoformat(timespec='seconds')}",
              f'💡 #{hid} · channel: "{escape_html(quote)}" · {line}' + (f" · {escape_html(ktxt)}" if ktxt else "") + " · nothing to do")
     return line + (f" · {kline}" if kline else "")
+
+
+def _apply_idx(h: dict, ix: dict) -> None:
+    """🛑 The record run and the paper position follow the index stop: a spot stop on every index tick (tf 0), no
+    premium stop (the latest SL wins)."""
+    sp = {"kind": "spot", "value": ix["value"], "dir": ix["dir"], "tf": 0}
+    pos = h.get("pos") if h.get("taken") else None
+    for r in (h.get("run"), (pos or {}).get("run") if pos and pos.get("state") in ("armed", "open") else None):
+        if r and r.get("state") != "closed":
+            r["spot_stop"], r["stop"] = dict(sp), None
+
+
+def index_stop(config, hid: int, value, text: str, now: datetime, client=None, kite: bool = True, notify: bool = True) -> Optional[str]:
+    """🛑 The channel's index-level SL ("sl keep at 84400 cash level"): the latest SL wins, whatever its kind. Stored on
+    the stop (h["stop"]["index"]: the premium figure stays for the sizing / the risk), the record run and the paper
+    position stop on the index tick, Kite: kite_orders.index_to (armed: kept for the fill; entered: the resting SL to
+    the backstop, the app watches the index). One event line + one Telegram line "SL → SENSEX 84,400 (index) · was
+    720". None when over or unchanged. Under kite_orders._LOCK; the Kite call with no DB connection open."""
+    from backend.tips import kite_orders as ko
+    v = float(value)
+    quote = (text or "").strip().replace("\n", " ")[:80]
+    with ko._LOCK:
+        h = load(hid)
+        if not h:
+            return None
+        k = ko.kstate(h)
+        st = h.get("stop") or {}
+        old = st.get("index")
+        if h.get("status") in ("closed", "expired") or k["state"] == "closed" or (old and float(old["value"]) == v):
+            return None
+        ix = {"value": pl._val(str(v)), "index": h.get("symbol") or "index", "dir": pl.idx_dir(h), "at": now.isoformat(timespec="seconds"), "src": "channel"}
+        kline = None
+        if kite:
+            try:
+                kline = ko.index_to(config, _kite_client(h, client), h, ix, now)
+            except Exception as exc:                    # never raises into the reader: logged + told
+                logger.exception("Tips: the channel's index SL on Kite failed (#%s)", hid)
+                kline = f"Kite: the index SL not applied on Kite: {str(exc)[:120]} · your call"
+                ko._log(k, now, kline)
+            ko.save_kite(h)
+        was = pl.idx_text(old) if old else (pl.fmt(st.get("value")) if st.get("value") is not None else "no SL")
+        line = f"SL → {pl.idx_text(ix)} · was {was}"
+        bs = (ko.kstate(h).get("idx") or {}).get("backstop")
+        if bs is not None:
+            line += f" · backstop {pl.fmt(bs)} on Kite"
+
+        def apply(x: dict) -> None:
+            s0 = dict(x.get("stop") or {"kind": "none", "value": None})
+            s0.update(index=ix, rev=stop_rev(x) + 1, at=ix["at"])
+            x["stop"] = s0
+            _apply_idx(x, ix)
+            event(x, now, f'channel: "{quote}" · {line} · {_t12s(now.isoformat())}' + (f" · {kline}" if kline else ""), "channel")
+        _rmw(hid, apply)
+    if notify:
+        push(config, f"tips|stop|{hid}|{now.isoformat(timespec='seconds')}",
+             f'💡 #{hid} · channel: "{escape_html(quote)}" · {line} · nothing to do')
+    return line
 
 
 def pause(config, hid: int, on: bool = True, who: str = "page", now: Optional[datetime] = None) -> dict:

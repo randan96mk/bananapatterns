@@ -76,13 +76,12 @@ def test_a_bare_sl_revises_the_channels_own_stop_before_and_after_the_fill(pushe
     assert any("channel SL 490 → 480" in e["text"] for e in h["events"])
 
 
-def test_the_same_sl_a_result_post_and_a_spot_stop_revise_nothing(pushed, monkeypatch):
+def test_the_same_sl_and_a_result_post_revise_nothing(pushed, monkeypatch):
     c, w, s, hid = entered()
     calls = []
     real = ko._move_stop
     monkeypatch.setattr(ko, "_move_stop", lambda *a, **kw: calls.append(a) or real(*a, **kw))
     reply(c, w, s, 4, "12:23", "sl 500", 1)                                    # again: unchanged, no Kite call
-    reply(c, w, s, 5, "12:23", "sl 84500 spot", 1)                             # a spot stop: never a premium revision
     h = bk.load(hid)
     assert h["stop"]["value"] == 500 and h["kite"]["legs"]["stop"]["trigger"] == 500 and not calls
     h = {**h, "stop": {"kind": "premium", "value": 500, "src": "channel"}}
