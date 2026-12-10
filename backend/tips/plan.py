@@ -359,8 +359,11 @@ def close_all(run: dict, plan: dict, px: Optional[float], now: datetime, kind: s
 
 
 def spot_breached(stop: dict, spot15: Optional[float]) -> bool:
+    """A spot stop past its level on the 15-minute close; tf 0 (🛑 the channel's index stop): any trade at or through it."""
     if not stop or spot15 is None:
         return False
+    if stop.get("tf") == 0:
+        return spot15 >= stop["value"] if stop.get("dir") == "above" else spot15 <= stop["value"]
     return spot15 > stop["value"] if stop.get("dir") == "above" else spot15 < stop["value"]
 
 
@@ -405,7 +408,7 @@ def step(run: dict, plan: dict, ltp: Optional[float], now: datetime, spot15: Opt
         stopk = None
         if run.get("stop") is not None and (ltp <= run["stop"] if sign > 0 else ltp >= run["stop"]):
             stopk = "trail" if run.get("stop_moved") else "stop"
-        elif run.get("spot_stop") and spot_breached(run["spot_stop"], spot15):
+        elif run.get("spot_stop") and spot_breached(run["spot_stop"], spot if run["spot_stop"].get("tf") == 0 else spot15):
             stopk = "stop"
         if stopk:
             return close_all(run, plan, ltp, now, stopk)
@@ -625,6 +628,37 @@ def stop_typo_line(h: dict, note: str) -> str:
     return f"{note} · {kept} · waiting for the correction"
 
 
+# 🛑 10 Dec: an index-level ("cash level") SL: "sl keep at 84400 cash level" · "sl 84450 cash" · "sl 84500 spot"
+IDX_SL_RE = re.compile(r"\b(?:t?sl|stop\s*loss|stoploss)\s*(?:keep\s*)?(?:at|@|to|:|-)?\s*(\d{4,6}(?:\.\d+)?)(?![\d.])\s*(cash|spot|index)?")
+
+
+def idx_dir(h: dict) -> str:
+    """The side of an index stop that hurts: a long CE / short PE exits with the index at or under it ("below")."""
+    up = (h.get("side") == "BUY") == (h.get("opt_type") == "PE")
+    return "above" if up else "below"
+
+
+def index_stop(h: dict, text: str) -> Optional[float]:
+    """🛑 The index-level SL a follow-up names for hint `h`: the words cash / spot / index after the figure, or any SL
+    figure index-sized for the hint's underlying (0.5× – 1.5× its INDEX_LEVELS figure); else None ("sl 720" stays a
+    premium stop; a bare "cmp" / price post is a price note)."""
+    m = IDX_SL_RE.search((text or "").lower())
+    if not m:
+        return None
+    v = _val(m.group(1))
+    if m.group(2):
+        return v
+    from backend.tips.decode import INDEX_LEVELS
+    ref = INDEX_LEVELS.get(h.get("symbol") or "")
+    return v if ref and 0.5 * ref <= float(v) <= 1.5 * ref else None
+
+
+def idx_text(st: Optional[dict]) -> str:
+    """"SENSEX 84,400 (index)"."""
+    st = st or {}
+    return f"{st.get('index') or 'index'} {fmt(st.get('value'))} (index)"
+
+
 def stop_figure(low: str):
     """The stop figure a post names ("rest sl 440", "modify SL to 230", "sl now 520"), or None."""
     for rx in STOP_RES:
@@ -668,6 +702,9 @@ def followup_action(text: str) -> dict:
         if fig is None and TSL_RE.search(low):          # 🪜 "book part, tsl at 569 for the rest": the rest's stop
             fig = _val(TSL_RE.search(low).group(1))
         return {"action": "partial", "cost": cost, "rest_stop": fig}
+    ix = IDX_SL_RE.search(low)
+    if ix and ix.group(2):                              # 🛑 "sl keep at 84400 cash level": an index stop (reader.index_stop)
+        return {"action": "stop", "value": _val(ix.group(1)), "spot": True, "index": True}
     tsl = TSL_RE.search(low)
     if tsl:                                             # 🪜 "All keep tsl at 569": the stop to 569, never loosened (reader)
         return {"action": "stop", "value": _val(tsl.group(1)), "trail": True, **({"spot": True} if "spot" in low else {})}

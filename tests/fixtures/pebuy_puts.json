@@ -1,0 +1,140 @@
+{
+ "success": true,
+ "result": [
+  {
+   "symbol": "P-BTC-92000-101226",
+   "product_id": 100,
+   "strike_price": "92000",
+   "contract_type": "put_options",
+   "mark_price": "730",
+   "spot_price": "91240.0",
+   "greeks": {
+    "delta": "-0.95"
+   },
+   "quotes": {
+    "best_bid": "700",
+    "best_ask": "760"
+   }
+  },
+  {
+   "symbol": "P-BTC-90000-111226",
+   "product_id": 200,
+   "strike_price": "90000",
+   "contract_type": "put_options",
+   "mark_price": "530",
+   "spot_price": "91240.0",
+   "greeks": {
+    "delta": "-0.32"
+   },
+   "quotes": {
+    "best_bid": "520",
+    "best_ask": "540"
+   }
+  },
+  {
+   "symbol": "P-BTC-91000-111226",
+   "product_id": 201,
+   "strike_price": "91000",
+   "contract_type": "put_options",
+   "mark_price": "870",
+   "spot_price": "91240.0",
+   "greeks": {
+    "delta": "-0.52"
+   },
+   "quotes": {
+    "best_bid": "860",
+    "best_ask": "880"
+   }
+  },
+  {
+   "symbol": "P-BTC-92000-111226",
+   "product_id": 202,
+   "strike_price": "92000",
+   "contract_type": "put_options",
+   "mark_price": "1235",
+   "spot_price": "91240.0",
+   "greeks": {
+    "delta": "-0.69"
+   },
+   "quotes": {
+    "best_bid": "1230",
+    "best_ask": "1240"
+   }
+  },
+  {
+   "symbol": "P-BTC-92500-111226",
+   "product_id": 203,
+   "strike_price": "92500",
+   "contract_type": "put_options",
+   "mark_price": "1435",
+   "spot_price": "91240.0",
+   "greeks": {
+    "delta": "-0.74"
+   },
+   "quotes": {
+    "best_bid": "1420",
+    "best_ask": "1450"
+   }
+  },
+  {
+   "symbol": "P-BTC-93500-111226",
+   "product_id": 204,
+   "strike_price": "93500",
+   "contract_type": "put_options",
+   "mark_price": "2215",
+   "spot_price": "91240.0",
+   "greeks": {
+    "delta": "-0.86"
+   },
+   "quotes": {
+    "best_bid": "2200",
+    "best_ask": "2230"
+   }
+  },
+  {
+   "symbol": "P-BTC-94000-111226",
+   "product_id": 205,
+   "strike_price": "94000",
+   "contract_type": "put_options",
+   "mark_price": "1700",
+   "spot_price": "91240.0",
+   "greeks": {
+    "delta": "-0.71"
+   },
+   "quotes": {
+    "best_bid": null,
+    "best_ask": null
+   }
+  },
+  {
+   "symbol": "P-BTC-92200-121226",
+   "product_id": 300,
+   "strike_price": "92200",
+   "contract_type": "put_options",
+   "mark_price": "1510",
+   "spot_price": "91240.0",
+   "greeks": {
+    "delta": "-0.7"
+   },
+   "quotes": {
+    "best_bid": "1500",
+    "best_ask": "1520"
+   }
+  },
+  {
+   "symbol": "C-BTC-90000-111226",
+   "product_id": 400,
+   "strike_price": "90000",
+   "contract_type": "call_options",
+   "mark_price": "1925",
+   "spot_price": "91240.0",
+   "greeks": {
+    "delta": "0.7"
+   },
+   "quotes": {
+    "best_bid": "1900",
+    "best_ask": "1950"
+   }
+  }
+ ]
+}

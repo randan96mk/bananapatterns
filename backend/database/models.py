@@ -568,6 +568,22 @@ CREATE TABLE IF NOT EXISTS crypto_scalp_skips (
     id INTEGER PRIMARY KEY AUTOINCREMENT, account TEXT NOT NULL, t INTEGER NOT NULL, timeframe TEXT NOT NULL, config_hash TEXT,
     side TEXT, trigger TEXT, reason TEXT NOT NULL, r_pct REAL, min_r_pct REAL, cost_r REAL, gate_json TEXT);
 CREATE INDEX IF NOT EXISTS idx_crypto_scalp_skips ON crypto_scalp_skips(account, t);
+-- ₿ PE buyer (backend/crypto/pebuy*.py): one ITM BTC put a day on Delta Exchange India, trend-filtered (BTC under the
+-- EMAs), paper by default (real only with the keys in .env and the Real switch). day = the trading day (17:30 → 17:29 IST)
+-- as YYYY-MM-DD; times unix seconds; prices USD; size in contracts (contract_value BTC each). Never deleted.
+CREATE TABLE IF NOT EXISTS crypto_pe_config (key TEXT PRIMARY KEY, value TEXT NOT NULL, updated REAL);
+CREATE TABLE IF NOT EXISTS crypto_pe_trades (
+    id INTEGER PRIMARY KEY AUTOINCREMENT, day TEXT NOT NULL, mode TEXT NOT NULL DEFAULT 'paper' CHECK(mode IN ('paper', 'real')),
+    symbol TEXT NOT NULL, product_id INTEGER, strike REAL, expiry_at REAL, size INTEGER NOT NULL, contract_value REAL NOT NULL,
+    entry_at REAL NOT NULL, entry_px REAL NOT NULL, entry_bid REAL, entry_ask REAL, entry_mark REAL, delta_in REAL, btc_in REAL,
+    ema_fast REAL, ema_slow REAL, target_px REAL, stop_px REAL, max_loss_usd REAL, max_loss_px REAL, time_exit_at REAL,
+    exit_at REAL, exit_px REAL, exit_bid REAL, exit_mark REAL, exit_reason TEXT, btc_out REAL, delta_out REAL,
+    fees_usd REAL, pnl_usd REAL, pnl_inr REAL, usd_inr REAL, r REAL, entry_order_ids TEXT, exit_order_ids TEXT,
+    last_mark REAL, last_bid REAL, last_delta REAL, last_btc REAL, last_at REAL, exit_error TEXT,
+    state TEXT NOT NULL DEFAULT 'open' CHECK(state IN ('open', 'closed')), rules_json TEXT, events_json TEXT);
+CREATE INDEX IF NOT EXISTS idx_crypto_pe_trades_day ON crypto_pe_trades(day, id);
+CREATE TABLE IF NOT EXISTS crypto_pe_days (day TEXT PRIMARY KEY, decided_at REAL NOT NULL, mode TEXT NOT NULL DEFAULT 'paper',
+    decision TEXT NOT NULL CHECK(decision IN ('trade', 'no_trade')), reason TEXT, checks_json TEXT, trade_id INTEGER);
 CREATE TABLE IF NOT EXISTS ingest_runs (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     kind TEXT NOT NULL,
