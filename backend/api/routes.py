@@ -55,6 +55,7 @@ class AppState:
         self.crypto = None                    # ₿ backend.crypto.feed.CryptoService, set at startup (alerts only)
         self.scalper = None                   # ₿ v1's ScalperService: no longer started (legacy 1m records stay readable)
         self.pebuy = None                     # ₿ backend.crypto.pebuy.PeBuy, set at startup
+        self.strangle = None                  # ₿ backend.crypto.strangle.Strangle, set at startup
         self.tips_stream = None               # 📡 backend.tips.stream.Stream, only while tips.quote_stream is on
         self.tips_stream_ok = False           # 📡 this process runs the Tips threads (set at startup)
 
@@ -2835,6 +2836,109 @@ def crypto_pebuy_export(mode: str = "all", days: int = Query(30, ge=1, le=3650))
     return PlainTextResponse(text, media_type="text/csv; charset=utf-8", headers={"Content-Disposition": f'attachment; filename="{name}"'})
 
 
+@router.put("/crypto/pebuy/sl")
+def crypto_pebuy_sl(body: dict):
+    """₿ {leg: trade id, price}: moves an open REAL put's SL on Delta (below the mark). Rejected: the old SL stays and the
+    reason comes back (ok false). app_watch trades: only the app's SL moves."""
+    try:
+        res = _pebuy().edit_sl(int(body.get("leg")), float(body.get("price")))
+    except (TypeError, ValueError) as exc:
+        raise HTTPException(422, str(exc))
+    return {**res, "state": crypto_pebuy_view()}
+
+
+# --- ₿ Strangle seller: one BTC call + put sold each night (paper by default; real only with the .env keys + the Real switch) --
+
+def _strangle():
+    from backend.crypto import strangle as st
+    svc = getattr(S(), "strangle", None)
+    if svc is None:
+        svc = S().strangle = st.Strangle(S())
+    return svc
+
+
+def crypto_strangle_view():
+    from backend.crypto import strangle as st
+    return st.state(_strangle())
+
+
+@router.get("/crypto/strangle/state")
+def crypto_strangle_state():
+    """₿ The Strangle seller: switches, tonight's check, the open legs + the night box, the rules, the keys ("set" / "not
+    set" only), the last real error (also the stream topic "crypto_strangle")."""
+    return crypto_strangle_view()
+
+
+@router.put("/crypto/strangle/rules")
+def crypto_strangle_rules(body: dict):
+    """₿ {values} (validated; 422 with the reason) or {reset: true}. Used from the next entry."""
+    from backend.crypto import strangle as st
+    values = body.get("values") or {}
+    if not isinstance(values, dict):
+        raise HTTPException(422, "values must be an object")
+    try:
+        r = st.save_rules(values, reset=bool(body.get("reset")))
+    except ValueError as exc:
+        raise HTTPException(422, str(exc))
+    logger.info("₿ Strangle rules saved: %s", r)
+    return crypto_strangle_view()
+
+
+@router.put("/crypto/strangle/switch")
+def crypto_strangle_switch(body: dict):
+    """₿ {name: enabled|paper|real|telegram|kill, on, confirm}: Real on needs both keys and confirm; kill on buys back every leg."""
+    try:
+        _strangle().set_switch(str(body.get("name") or ""), _truthy(body.get("on")), confirm=_truthy(body.get("confirm")))
+    except ValueError as exc:
+        raise HTTPException(422, str(exc))
+    return crypto_strangle_view()
+
+
+@router.post("/crypto/strangle/exit")
+def crypto_strangle_exit(body: dict):
+    """₿ {leg: id, confirm: true}: that leg's "Exit now" (buys it back at the ask; the other leg stays)."""
+    if not _truthy(body.get("confirm")):
+        raise HTTPException(422, "exit needs confirm: true")
+    try:
+        res = _strangle().exit_leg(int(body.get("leg")))
+    except (TypeError, ValueError) as exc:
+        raise HTTPException(422, str(exc))
+    return {"exit": res, "state": crypto_strangle_view()}
+
+
+@router.post("/crypto/strangle/kill")
+def crypto_strangle_kill(body: Optional[dict] = None):
+    """₿ The kill switch on: buys back every open leg and blocks new entries until it is turned off."""
+    _strangle().set_switch("kill", True)
+    return crypto_strangle_view()
+
+
+@router.put("/crypto/strangle/sl")
+def crypto_strangle_sl(body: dict):
+    """₿ {leg, price}: moves an open REAL leg's SL on Delta (above the mark). Rejected: the old SL stays (ok false + reason)."""
+    try:
+        res = _strangle().edit_sl(int(body.get("leg")), float(body.get("price")))
+    except (TypeError, ValueError) as exc:
+        raise HTTPException(422, str(exc))
+    return {**res, "state": crypto_strangle_view()}
+
+
+@router.get("/crypto/strangle/trades")
+def crypto_strangle_trades(mode: str = "all", days: int = Query(30, ge=1, le=3650)):
+    """₿ Legs + skipped / off rows (newest night first) for ?mode=all|paper|real&days=N, with the totals per mode."""
+    from backend.crypto import strangle as st
+    if mode not in ("all", "paper", "real"):
+        raise HTTPException(422, "mode must be all, paper or real")
+    return st.trades_view(mode, days)
+
+
+@router.get("/crypto/strangle/export.csv")
+def crypto_strangle_export(mode: str = "all", days: int = Query(30, ge=1, le=3650)):
+    from backend.crypto import strangle as st
+    text, name = st.csv_text(mode, days)
+    return PlainTextResponse(text, media_type="text/csv; charset=utf-8", headers={"Content-Disposition": f'attachment; filename="{name}"'})
+
+
 # --- 📡 one live connection: the page subscribes to topics; each is sent when it changes ---------------------
 
 def _stream_topics() -> dict:
@@ -2855,6 +2959,7 @@ def _stream_topics() -> dict:
         "today_pnl": (today_pnl_view, lambda d: 5 if (d or {}).get("open") else 60),
         "crypto": (crypto_summary, lambda d: 10 if (d or {}).get("enabled") else 60),
         "crypto_pebuy": (crypto_pebuy_view, lambda d: 5 if (d or {}).get("positions") or ((d or {}).get("switches") or {}).get("enabled") else 30),
+        "crypto_strangle": (crypto_strangle_view, lambda d: 5 if (d or {}).get("legs") or ((d or {}).get("switches") or {}).get("enabled") else 30),
         "crypto_scalp": (crypto_scalp_view, lambda d: 2 if (d or {}).get("live") or ((d or {}).get("health") or {}).get("state") == "running" else 30),
         "ai": (ai_summary, lambda d: 5 if ((d or {}).get("models") or {}).get("pull", {}).get("running") or ((d or {}).get("queue") or {}).get("job") else 60),
     }

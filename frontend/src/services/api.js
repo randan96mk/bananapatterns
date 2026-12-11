@@ -240,3 +240,13 @@ export const peBuyExit = () => req('POST', '/api/crypto/pebuy/exit', { confirm: 
 export const peBuyKill = () => req('POST', '/api/crypto/pebuy/kill', {});
 export const peBuyTrades = (mode = 'all', days = 30) => req('GET', `/api/crypto/pebuy/trades?mode=${encodeURIComponent(mode)}&days=${encodeURIComponent(days)}`);
 export const peBuyExportUrl = (mode = 'all', days = 30) => `/api/crypto/pebuy/export.csv?mode=${encodeURIComponent(mode)}&days=${encodeURIComponent(days)}`;
+export const peBuySl = (leg, price) => req('PUT', '/api/crypto/pebuy/sl', { leg, price });   // REAL only: moves the SL on Delta
+// ₿ Strangle seller: one BTC call + put sold each night (paper by default) · stream topic "crypto_strangle" carries the state payload
+export const getStrangle = () => req('GET', '/api/crypto/strangle/state');
+export const strangleRules = (body) => req('PUT', '/api/crypto/strangle/rules', body);   // {values} or {reset: true}
+export const strangleSwitch = (name, on, confirm = false) => req('PUT', '/api/crypto/strangle/switch', { name, on, confirm });
+export const strangleExit = (leg) => req('POST', '/api/crypto/strangle/exit', { leg, confirm: true });
+export const strangleKill = () => req('POST', '/api/crypto/strangle/kill', {});
+export const strangleSl = (leg, price) => req('PUT', '/api/crypto/strangle/sl', { leg, price });   // REAL only: moves the SL on Delta
+export const strangleTrades = (mode = 'all', days = 30) => req('GET', `/api/crypto/strangle/trades?mode=${encodeURIComponent(mode)}&days=${encodeURIComponent(days)}`);
+export const strangleExportUrl = (mode = 'all', days = 30) => `/api/crypto/strangle/export.csv?mode=${encodeURIComponent(mode)}&days=${encodeURIComponent(days)}`;

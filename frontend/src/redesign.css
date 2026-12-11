@@ -1168,6 +1168,22 @@ body.btc-full-open { overflow: hidden; }
 .rd.pe .pe-tot tbody tr { cursor: pointer; }
 .rd.pe .pe-tot tbody tr.on td { background: var(--hover); font-weight: 600; }
 .rd.pe .pe-tot tbody tr.on td:first-child { box-shadow: inset 3px 0 0 var(--blue); }
+/* SL on Delta (REAL cards, PE buyer + Strangle seller): the mode chip, the editable SL, the last log lines */
+.rd.pe .pe-sl { border-top: 1px solid var(--rowline); }
+.rd.pe .pe-chip { flex: none; font-size: 11px; border-radius: 10px; padding: 1px 8px; background: var(--ok-bg); color: var(--ok); white-space: nowrap; }
+.rd.pe .pe-chip.bad { background: var(--bad-bg); color: var(--bad); }
+.rd.pe .pe-sllog { display: flex; flex-direction: column; gap: 2px; font-family: var(--num-font); font-size: 11.5px; }
+@media (max-width: 600px) {
+  .rd.pe .pe-sl .pe-r { flex-wrap: wrap; row-gap: 6px; }
+  .rd.pe .pe-sl .pe-r .k { flex: 1 1 140px; }
+  .rd.pe .pe-sl .pe-r .pe-in { margin-left: auto; }
+}
+/* ₿ Strangle seller (StrangleSellerPage.jsx): two leg cards + the night box a row on a desktop, one column on a phone */
+.rd.pe .ss-legs { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); }
+.rd.pe .ss-leg { min-width: 0; border-right: 1px solid var(--rowline); }
+.rd.pe .ss-leg:last-child { border-right: 0; }
+@media (max-width: 1100px) { .rd.pe .ss-legs { grid-template-columns: minmax(0, 1fr); } .rd.pe .ss-leg { border-right: 0; border-bottom: 1px solid var(--border); } }
+.rd.pe .pe-t tr.ss-grp td { border-top: 1px solid var(--border); }
 @media (max-width: 600px) {
   .rd.pe .pe-r .k { white-space: normal; }
   .rd.pe .pe-r .mono { flex: 0 0 auto; max-width: 62%; }

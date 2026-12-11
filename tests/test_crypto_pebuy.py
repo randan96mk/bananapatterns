@@ -235,15 +235,18 @@ def test_real_path_signature_order_body_and_fill(monkeypatch):
     assert t["mode"] == "real" and t["entry_px"] == 1245 and t["fees_usd"] == pytest.approx(0.9)
     m, url, h, body = http.calls[0]
     assert m == "POST" and url == "https://api.india.delta.exchange/v2/orders"
-    assert body == {"product_id": 202, "size": 1000, "side": "buy", "order_type": "limit_order", "limit_price": "1240", "time_in_force": "ioc"}
+    assert body == {"product_id": 202, "size": 1000, "side": "buy", "order_type": "limit_order", "limit_price": "1240", "time_in_force": "ioc",
+                    "bracket_stop_loss_price": "620", "bracket_take_profit_price": "1860", "bracket_stop_trigger_method": "mark_price"}
     assert h["api-key"] == "k3y" and h["timestamp"] == str(int(T0)) and h["User-Agent"] == dx.USER_AGENT
     assert h["signature"] == dx.sign("s3cret", "POST", str(int(T0)), "/v2/orders", "", json.dumps(body, separators=(",", ":")))
     assert "s3cret" not in json.dumps(pb.state(e))                                            # the secret never reaches a reply
     assert pb.state(e)["keys"] == {"api_key": "set", "api_secret": "set", "ready": True}
     w.set_opt(1900, 1850)
     e.step(T0 + 300)
+    assert pb.trades()[0]["state"] == "open"                                                   # the target rests on Delta now
+    e.exit_all("exit_now", T0 + 310)
     x = pb.trades()[0]
-    assert x["exit_px"] == 1800 and x["exit_reason"] == "target" and http.calls[-1][3]["side"] == "sell"
+    assert x["exit_px"] == 1800 and x["exit_reason"] == "exit_now" and http.calls[-1][3]["side"] == "sell"
 
 
 def test_real_ioc_remainder_goes_at_market_and_fill_is_read_back():
