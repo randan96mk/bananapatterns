@@ -3,9 +3,10 @@ import * as api from '../services/api';
 import { useLive } from '../services/live';
 import { Head, Chip, Panel, Tag, Spark } from './ui2';
 import { pct, cls, signed } from '../fmt';
+import StrategyGuide from './StrategyGuide';
 
 // 🧠 Strategies: one panel per strategy (today, backtest figures, the curve); "Open" goes to the strategy's own page
-// (rules, backtest, live).
+// (rules, backtest, live). Below them 📘 the guide: how each strategy works, from the live settings (StrategyGuide.jsx).
 const SLOT = { display: 'grid', gridTemplateColumns: 'repeat(4, minmax(0, 1fr))', gap: 8, padding: '10px 14px 4px' };
 const Slot = ({ l, v, k }) => <div style={{ minWidth: 0 }}><div className="muted" style={{ fontSize: 10.5, textTransform: 'uppercase', letterSpacing: '.04em' }}>{l}</div>
   <b className={`mono ${k || ''}`} style={{ display: 'block', fontSize: 16, overflow: 'hidden', textOverflow: 'ellipsis' }}>{v}</b></div>;
@@ -42,5 +43,6 @@ export default function StrategiesPage({ onGo }) {
       {!V.E && <Panel title="📈 Trend Breakout · E+" meta="swing · daily" right={<button type="button" className="btn small" onClick={() => onGo('breakout')}>Open →</button>}>
         <p className="muted small rempty">Not backtested yet: open the page and run it once.</p></Panel>}
     </div>
+    <StrategyGuide />
   </div>;
 }

@@ -56,6 +56,40 @@ function Rules({ d, busy, save, reset }) {
   </div>;
 }
 
+// 📘 the tab's link to its block in Strategies › All strategies (StrategyGuide.jsx): the hash opens that block and scrolls to it
+export const GuideLink = ({ id }) => <a className="pe-guide" href={`#/strategies/strategies/${id}`}>📘 How it works</a>;
+
+// A labelled price bar (PE buyer + Strangle seller cards): each mark a tick with its label ("stop $210"); the segment between
+// the price in and now is green while the leg is in profit, red otherwise. Labels are stacked on rows above / below the bar
+// so none overlap (a label is ~22 % wide: anchored left near the left edge, right near the right edge, centred otherwise).
+const LW = 22;
+export function LegBar({ marks, seg, good, title }) {
+  const xs = marks.filter((m) => N(m.v) != null);
+  if (!xs.length) return null;
+  const hi = Math.max(...xs.map((m) => +m.v)) * 1.05 || 1;
+  const pos = (v) => Math.max(0, Math.min(100, (+v / hi) * 100));
+  const rows = { a0: [], a1: [], b0: [], b1: [] };
+  const placed = xs.map((m) => {
+    const x = pos(m.v);
+    const anchor = x < 12 ? 'l' : x > 88 ? 'r' : 'c';
+    const span = anchor === 'l' ? [x, x + LW] : anchor === 'r' ? [x - LW, x] : [x - LW / 2, x + LW / 2];
+    const row = (m.rows || ['b0', 'a0', 'b1', 'a1']).find((r) => rows[r].every(([a, b]) => span[1] <= a || span[0] >= b)) || 'b1';
+    rows[row].push(span);
+    return { ...m, x, anchor, row };
+  });
+  const up = rows.a1.length ? 2 : rows.a0.length ? 1 : 0;
+  const down = rows.b1.length ? 2 : 1;
+  const base = up * 13;
+  const top = (r) => (r === 'a1' ? 0 : r === 'a0' ? (up - 1) * 13 : r === 'b0' ? base + 22 : base + 35);
+  const sx = seg && N(seg[0]) != null && N(seg[1]) != null ? [pos(Math.min(seg[0], seg[1])), pos(Math.max(seg[0], seg[1]))] : null;
+  return <div className="pe-lbar" title={title} style={{ height: base + 22 + down * 13 }}>
+    <div className="t" style={{ top: base + 8 }} />
+    {sx && <div className="g" style={{ top: base + 8, left: `${sx[0]}%`, width: `${sx[1] - sx[0]}%`, background: good ? 'var(--ok)' : 'var(--bad)' }} />}
+    {placed.map((m) => <React.Fragment key={m.k}><i style={{ left: `${m.x}%`, top: base + 3, background: m.c }} />
+      <em style={{ left: `${m.x}%`, top: top(m.row), transform: m.anchor === 'l' ? 'none' : m.anchor === 'r' ? 'translateX(-100%)' : 'translateX(-50%)' }}>{m.l}</em></React.Fragment>)}
+  </div>;
+}
+
 // The SL-on-Delta strip of a REAL card (PE buyer + Strangle seller): the mode chip, the SL now, an editable SL + "Update on
 // Delta" (PUT …/sl; a rejected move keeps the old SL and shows Delta's reason in red), the last log lines.
 export function SlBox({ p, onSave, busy }) {
@@ -84,11 +118,9 @@ export function SlBox({ p, onSave, busy }) {
 }
 
 function Position({ p, busy, onExit, onSl }) {
-  const lo = Math.min(N(p.stop_px) ?? 0, N(p.max_loss_px) ?? 0), hi = N(p.target_px) ?? 1;
-  const at = (x) => `${Math.max(0, Math.min(100, ((x - lo) / ((hi - lo) || 1)) * 100))}%`;
   const prem = N(p.premium_usd);
   return <div className="rpanel pe-p">
-    <div className="ph"><b>Open position · {p.mode === 'real' ? 'real' : 'paper'}</b><span className="r">{p.symbol} · {f0(p.strike)} P · exp {p.expiry_label}</span></div>
+    <div className="ph pe-gh"><b>Open position · {p.mode === 'real' ? 'real' : 'paper'}</b><span className="r">{p.symbol} · {f0(p.strike)} P · exp {p.expiry_label} <GuideLink id="guide-pebuy" /></span></div>
     {p.exit_error && <div className="rbanner bad">Exit failed on Delta: {p.exit_error} · the put is still open · press “Exit now…” to try again</div>}
     {p.sl_alert && <div className="rbanner bad">{p.sl_alert}</div>}
     <div className="pe-pos">
@@ -102,13 +134,26 @@ function Position({ p, busy, onExit, onSl }) {
         <div className="pe-r v"><span className="k">Stop −{f0(p.stop_pct)} %</span><span className="mono down">{usd(p.stop_px)}</span></div>
         <div className="pe-r v"><span className="k">Max loss −{usd(p.max_loss_usd)} · time exit</span><span className="mono"><span className="down">{usd(p.max_loss_px)}</span> · {p.time_exit_label} (in {p.time_exit_in})</span></div></div>
     </div>
-    <div className="pe-bar"><i style={{ left: at(N(p.stop_px)), background: 'var(--bad)' }} /><i style={{ left: at(N(p.entry_px)), background: 'var(--muted)' }} />
-      {N(p.mark) != null && <i style={{ left: at(N(p.mark)), background: 'var(--blue)' }} />}<i style={{ left: at(hi), background: 'var(--ok)' }} /></div>
+    <div className="pe-pos">
+      <div className="pe-r v"><span className="k">Strike vs BTC</span><span className="mono l2">{N(p.itm_pct) == null ? '—'
+        : <><span className="ln">{N(p.itm_pct) >= 0 ? 'ITM' : 'OTM'} by {Math.abs(p.itm_pct).toFixed(1)} % · BTC {f0(p.btc_in)} (at entry)</span><span className="ln">BTC now {f0(p.btc_now)}</span></>}</span></div>
+      <div className="pe-r v"><span className="k">Stop away</span><span className="mono">{N(p.stop_away_usd) == null ? '—' : `${usd(p.stop_away_usd, false, 2)} (${sg(p.stop_away_pct)}${Math.abs(p.stop_away_pct)} %)`}</span></div>
+      <div />
+    </div>
+    <LegBar title="stop · entry · now · target" good={N(p.mark) != null && +p.mark >= +p.entry_px} seg={[p.entry_px, p.mark]}
+      marks={[{ k: 's', v: Math.max(N(p.stop_px) ?? 0, N(p.max_loss_px) ?? 0), l: `stop $${f0(Math.max(N(p.stop_px) ?? 0, N(p.max_loss_px) ?? 0))}`, c: 'var(--bad)' },
+        { k: 'e', v: p.entry_px, l: `entry $${f0(p.entry_px)}`, c: 'var(--text)', rows: ['a0', 'a1', 'b1'] },
+        { k: 'n', v: p.mark, l: `now $${f0(p.mark)}`, c: 'var(--blue)' },
+        { k: 't', v: p.target_px, l: `target $${f0(p.target_px)}`, c: 'var(--ok)' }]} />
     <div className="rnote pe-note"><span>stop {usd(p.stop_px)} ← entry {usd(p.entry_px)} · now {usd(p.mark)} → target {usd(p.target_px)} · first hit closes ({p.note})</span>
       <button type="button" className="btn ghost small" disabled={busy} onClick={onExit}>Exit now…</button></div>
     <SlBox p={p} busy={busy} onSave={onSl} />
   </div>;
 }
+
+// Results count closed trades only; an open position is its own line (unrealised before fees · entry fees, counted when closed)
+export const OpenNow = ({ t, what }) => (N(t?.open) ? <div className="pe-r v pe-open"><span className="k">Open now</span>
+  <span className="mono wr">{t.open} {what}{t.open === 1 ? '' : 's'} · unrealised <span className={tone(t.open_unreal_usd)}>{usd(t.open_unreal_usd, true, 1)}</span> · fees {usd(t.open_fees_usd, false, 1)} (counted when closed)</span></div> : null);
 
 const TOT_COLS = [['trades', 'Trades'], ['won', 'Won'], ['lost', 'Lost'], ['win_pct', 'Win %'], ['net_usd', 'Net $'], ['net_inr', 'Net ₹'], ['fees_usd', 'Fees $'],
   ['avg_usd', 'Avg $ / trade'], ['best_usd', 'Best $'], ['worst_usd', 'Worst $'], ['no_trade_days', 'No-trade days']];
@@ -138,6 +183,7 @@ function Trades() {
     <div className="pe-scroll"><table className="pe-t pe-tot"><thead><tr><th>Results · {days} d</th>{TOT_COLS.map(([k, l]) => <th key={k}>{l}</th>)}</tr></thead>
       <tbody>{['all', 'paper', 'real'].map((m) => <tr key={m} className={m === mode ? 'on' : ''} onClick={() => pick(m)}>
         <td>{m === 'all' ? 'All' : m === 'paper' ? 'Paper' : 'Real'}</td>{TOT_COLS.map(([k]) => <td key={k}>{totCell(k, T[m]?.[k])}</td>)}</tr>)}</tbody></table></div>
+    <OpenNow t={T[mode]} what="put" />
     <div className="pe-scroll"><table className="pe-t">
       <thead><tr><th>Day</th><th>Mode</th><th>Put</th><th>Entry (IST)</th><th>Entry $</th><th>Δ in</th><th>BTC in</th><th>Exit (IST)</th><th>Exit $</th><th>Why</th>
         <th>BTC out</th><th>Fees $</th><th>P&amp;L $</th><th>P&amp;L ₹</th></tr></thead>
@@ -224,7 +270,7 @@ export default function PeBuyerPage({ tabs }) {
       <Rules d={d} busy={busy} save={(v) => run(() => api.peBuyRules({ values: v }))} reset={() => run(() => api.peBuyRules({ reset: true }))} />
     </div>
     {pos.length ? pos.map((p) => <Position key={p.id} p={p} busy={busy} onExit={exitNow} onSl={(x) => moveSl(p.id, x)} />)
-      : <div className="rpanel pe-p"><div className="ph"><b>Open position</b><span className="r">none</span></div>
+      : <div className="rpanel pe-p"><div className="ph pe-gh"><b>Open position</b><span className="r">none <GuideLink id="guide-pebuy" /></span></div>
         <p className="muted small rempty">No put open · {sw.enabled ? `the next check is at ${d?.next_check_label || '—'}` : 'switch Enabled on to check the window'}.</p></div>}
     <Trades />
   </div>;

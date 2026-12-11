@@ -2939,6 +2939,53 @@ def crypto_strangle_export(mode: str = "all", days: int = Query(30, ge=1, le=365
     return PlainTextResponse(text, media_type="text/csv; charset=utf-8", headers={"Content-Disposition": f'attachment; filename="{name}"'})
 
 
+# --- 📘 the strategy guide (Strategies › All strategies): each strategy's live settings, read-only ---------------------------
+
+def _cfg_updated(table: str) -> Optional[str]:
+    try:
+        with get_db() as conn:
+            r = conn.execute(f"SELECT MAX(updated) FROM {table}").fetchone()
+        return None if not r or not r[0] else f"{datetime.fromtimestamp(r[0], IST).day} {datetime.fromtimestamp(r[0], IST):%b}"
+    except Exception:
+        return None
+
+
+@router.get("/strategies/guide")
+def strategies_guide():
+    """📘 The live settings each "How it works" block is written from (frontend/src/components/StrategyGuide.jsx): the
+    same values the strategies run on, nothing computed. Read-only; the keys match the guide's block ids (guide-<key>)."""
+    from backend.crypto import pebuy as pb
+    from backend.crypto import pebuy_delta as dx
+    from backend.crypto import strangle as st
+    c = S().config
+    keys_ready = bool(dx.keys_state()["ready"])
+    with get_db() as conn:
+        legacy_n = conn.execute("SELECT COUNT(*) FROM crypto_scalp_signals").fetchone()[0]
+    tips = asdict(c.tips)
+    cr = asdict(c.crypto)
+    return {
+        "breakout": {"rules": asdict(c.breakout), "paper_variants": list(c.paper.variants),
+                     "real": {k: getattr(c.real, k) for k in ("enabled", "variant", "send_time", "send_until", "max_buys_per_day", "max_order_pct",
+                                                               "stop_check_min", "send_stop")}},
+        "options": asdict(c.options),
+        "pebuy": {"rules": pb.rules(), "switches": pb.switches(), "keys_ready": keys_ready, "updated": _cfg_updated("crypto_pe_config"),
+                  "fee": {"pct": pb.OPT_FEE_PCT, "cap_pct": pb.OPT_FEE_CAP_PCT, "gst_pct": pb.GST_ON_FEES_PCT}},
+        "strangle": {"rules": st.rules(), "switches": st.switches(), "keys_ready": keys_ready, "updated": _cfg_updated("crypto_strangle_config"),
+                     "fee": {"pct": pb.OPT_FEE_PCT, "cap_pct": pb.OPT_FEE_CAP_PCT, "gst_pct": pb.GST_ON_FEES_PCT}},
+        "sweeps": {k: cr[k] for k in ("enabled", "symbol", "tf", "trigger", "sweep_alerts", "approach_atr", "approach_candles", "touches_per_session",
+                                       "session_asia", "session_london", "session_ny", "atr_floor", "stop_mode", "stop_wick_pad", "stop_cap_atr",
+                                       "stop_pad", "max_stop", "alert_from", "alert_until", "cooldown_candles", "min_alert_grade", "levels_pd",
+                                       "levels_sessions", "levels_vwap", "levels_profile", "levels_pivots", "pivot_type", "score_after_min")},
+        "tips": {k: tips[k] for k in ("enabled", "kite_mode", "kite_product", "lots", "kite_size_mode", "kite_max_lots", "kite_risk_per_trade",
+                                       "kite_max_entries_day", "kite_loss_cap", "kite_entry_from", "kite_entry_until", "kite_auto_max_open",
+                                       "kite_default_stop", "kite_level_check", "kite_chase_pct", "intraday_time_stop", "partial_at_t1",
+                                       "trail_to_cost_after_t1", "auto_follow_channel_exit", "kite_auto_book_part", "kite_t2_part",
+                                       "kite_follow_style", "quote_stream")},
+        "legacy": {"scalper_on": bool(c.crypto.scalper), "signals": int(legacy_n), "session_min": c.crypto.scalp_session_min, "rr": c.crypto.scalp_rr,
+                   "be_r": c.crypto.scalp_be_r, "trail": bool(c.crypto.scalp_trail)},
+    }
+
+
 # --- 📡 one live connection: the page subscribes to topics; each is sent when it changes ---------------------
 
 def _stream_topics() -> dict:

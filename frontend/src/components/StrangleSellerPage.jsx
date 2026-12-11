@@ -2,7 +2,7 @@ import React, { useEffect, useMemo, useState } from 'react';
 import * as api from '../services/api';
 import { useLiveOr, push } from '../services/live';
 import { Switch, Seg } from './ui2';
-import { SlBox } from './PeBuyerPage';
+import { SlBox, LegBar, GuideLink, OpenNow } from './PeBuyerPage';
 
 // ₿ BTC · Strangle seller: one call + one put sold each night (21:30–21:45 IST) on Delta Exchange India, the next daily
 // expiry, the highest bid ≤ the premium cap per side; each leg has its own stop (× sell), target (% of sell) and time
@@ -54,20 +54,27 @@ function Rules({ d, busy, save, reset }) {
 }
 
 function LegCard({ p, busy, onExit, onSl }) {
-  const stop = N(p.stop_px) || 1;
-  const at = (x) => `${Math.max(0, Math.min(100, ((N(x) ?? 0) / stop) * 100))}%`;
+  const profit = N(p.mark) != null && +p.mark < +p.entry_px;       // a short leg gains as the option falls
+  const vs = N(p.strike_vs_btc_pct) == null ? '—'
+    : <><span className="ln">{(+p.strike_vs_btc_pct).toFixed(1)} % {p.strike_side} BTC {f0(p.btc_in)} (at entry)</span><span className="ln">BTC now {f0(p.btc_now)}</span></>;
   return <div className="ss-leg">
     <div className="pe-r"><b>{p.label}</b><span className="k">sold {p.entered_label} @ {usd(p.entry_px, false, 2)} ({p.mode === 'real' ? 'fill' : 'bid'})</span>
       <button type="button" className="btn ghost small" disabled={busy} onClick={onExit}>Exit now…</button></div>
     {p.exit_error && <div className="rbanner bad">Buy-back failed on Delta: {p.exit_error} · the leg is still open · “Exit now…” tries again</div>}
     {p.sl_alert && <div className="rbanner bad">{p.sl_alert}</div>}
-    <div className="pe-r v"><span className="k">Now (mark)</span><span className="mono">{usd(p.mark, false, 2)}</span></div>
+    <div className="pe-r v"><span className="k">Strike vs BTC</span><span className="mono l2">{vs}</span></div>
+    <div className="pe-r v"><span className="k">Sold · now (mark)</span><span className="mono">{usd(p.entry_px, false, 2)} · {usd(p.mark, false, 2)}</span></div>
+    <div className="pe-r v"><span className="k">Premium kept</span><span className={`mono ${tone(p.kept_pct)}`}>{N(p.kept_pct) == null ? '—' : `${f0(p.kept_pct)} % of ${usd(p.entry_px, false, 2)}`}
+      {N(p.kept_target_pct) != null && ` · target at ${f0(p.kept_target_pct)} %`}</span></div>
+    <div className="pe-r v"><span className="k">Stop away</span><span className="mono">{N(p.stop_away_usd) == null ? '—' : `${usd(p.stop_away_usd, false, 2)} (${sg(p.stop_away_pct)}${f0(Math.abs(p.stop_away_pct))} %)`}</span></div>
     <div className="pe-r v"><span className="k">Stop {px(p.stop_mult)}× · target {px(p.target_pct)} %</span>
       <span className="mono"><span className="down">{usd(p.stop_px, false, 2)}</span> · <span className="up">{usd(p.target_px, false, 2)}</span></span></div>
     <div className="pe-r v"><span className="k">P&amp;L · fees</span><b className={`mono ${tone(p.pnl_usd)}`}>{usd(p.pnl_usd, true, 1)} · {inr(p.pnl_inr)} · fees {usd(p.fees_so_far, false, 1)}</b></div>
-    <div className="pe-bar" title="target · mark · sell · stop"><i style={{ left: at(p.target_px), background: 'var(--ok)' }} />
-      {N(p.mark) != null && <i style={{ left: at(p.mark), background: 'var(--blue)' }} />}
-      <i style={{ left: at(p.entry_px), background: 'var(--muted)' }} /><i style={{ left: '100%', background: 'var(--bad)' }} /></div>
+    <LegBar title="target · now · sold · stop" good={profit} seg={[p.entry_px, p.mark]}
+      marks={[{ k: 't', v: p.target_px, l: `target $${px(p.target_px)}`, c: 'var(--ok)' },
+        { k: 's', v: p.entry_px, l: `sold $${px(p.entry_px)}`, c: 'var(--text)', rows: ['a0', 'a1', 'b1'] },
+        { k: 'n', v: p.mark, l: `now $${px(p.mark)}`, c: 'var(--blue)' },
+        { k: 'x', v: p.stop_px, l: `stop $${px(p.stop_px)}`, c: 'var(--bad)' }]} />
     <SlBox p={p} busy={busy} onSave={onSl} />
   </div>;
 }
@@ -75,6 +82,8 @@ function LegCard({ p, busy, onExit, onSl }) {
 function NightBox({ n }) {
   return <div className="ss-leg">
     <div className="pe-r v"><span className="k">Night P&amp;L (both legs, after fees)</span><b className={`mono ${tone(n.net_usd)}`}>{usd(n.net_usd, true, 1)} · {inr(n.net_inr)}</b></div>
+    <div className="pe-r v"><span className="k">Premium collected</span><span className="mono">{usd(n.premium_usd, false, 2)}</span></div>
+    <div className="pe-r v"><span className="k">If both hit target</span><span className={`mono ${tone(n.target_net_usd)}`}>{usd(n.target_net_usd, true, 1)} after fees</span></div>
     <div className="pe-r v"><span className="k">Night loss cap · both legs close at it</span><span className="mono">{N(n.cap_usd) ? `${usd(Math.min(0, n.net_usd), true)} of ${usd(n.cap_usd)}` : 'off'}</span></div>
     <div className="pe-r v"><span className="k">Time exit</span><span className="mono">{n.time_exit_label} · in {n.time_exit_in}</span></div>
   </div>;
@@ -108,6 +117,7 @@ function Book() {
       <div className="pe-scroll"><table className="pe-t pe-tot"><thead><tr><th>Mode · {days} d</th>{TOT_COLS.map(([k, l]) => <th key={k}>{l}</th>)}</tr></thead>
         <tbody>{['all', 'paper', 'real'].map((m) => <tr key={m} className={m === mode ? 'on' : ''} onClick={() => pick(m)}>
           <td>{m === 'all' ? <b>All</b> : <ModeTag m={m} />}</td>{TOT_COLS.map(([k]) => <td key={k}>{totCell(k, T[m]?.[k])}</td>)}</tr>)}</tbody></table></div>
+      <OpenNow t={T[mode]} what="leg" />
     </div>
     <div className="rpanel pe-p">
       <div className="ph pe-th"><b>Trades</b><span className="r"><span className="muted small">one row per leg · by night</span>
@@ -126,7 +136,8 @@ function Book() {
             <td>{f0(r.btc_in)}</td><td>{r.exit_label}</td><td>{px(r.exit_px)}</td>
             <td>{r.why ? <span className={`pe-why ${WHY_BAD.has(r.why) ? 'bad' : ''}`}>{r.why}</span> : <span className="warn">open</span>}</td>
             <td>{f0(r.btc_out)}</td><td>{N(r.fees_usd) == null ? '—' : f1(r.fees_usd)}</td>
-            <td className={tone(r.pnl_usd)}>{N(r.pnl_usd) == null ? '—' : `${sg(r.pnl_usd)}${f1(Math.abs(r.pnl_usd))}`}</td>
+            <td className={tone(r.pnl_usd)}>{N(r.pnl_usd) != null ? `${sg(r.pnl_usd)}${f1(Math.abs(r.pnl_usd))}`
+              : N(r.open_pnl_usd) != null ? <span className="ss-live" title="live, before fees">open · {sg(r.open_pnl_usd)}${f1(Math.abs(r.open_pnl_usd))}</span> : '—'}</td>
             <td className={tone(r.pnl_inr)}>{N(r.pnl_inr) == null ? '—' : `${sg(r.pnl_inr)}${Math.abs(Math.round(r.pnl_inr)).toLocaleString('en-IN')}`}</td></tr>;
         }) : <tr><td colSpan={14} className="pe-nt">No legs, skipped sides or days off in the last {days} days.</td></tr>}</tbody></table></div>
       <div className="rnote">P&amp;L after fees · ₹ at the USD → ₹ setting · a skipped side or a day off is its own row</div>
@@ -171,7 +182,7 @@ export default function StrangleSellerPage({ tabs }) {
   const modes = [...new Set(legs.map((p) => p.mode))];
   return <div className="rd pe ss">
     {tabs}
-    <h1 className="pe-h1">₿ BTC overnight short strangle · sell call + put ≤ {cap} · per-leg stops</h1>
+    <h1 className="pe-h1">₿ BTC overnight short strangle · sell call + put ≤ {cap} · per-leg stops{legs.length ? null : <> <GuideLink id="guide-strangle" /></>}</h1>
     <div className="pe-chips">
       <span className="rchip"><ModeTag m={d?.mode} /> · real {sw.real ? 'on' : 'off'}</span>
       <span className="rchip">capital <b>{usd(R.capital_usd)}</b></span>
@@ -198,19 +209,19 @@ export default function StrangleSellerPage({ tabs }) {
       </div>
       <div className="rpanel pe-p">
         <div className="ph"><b>Tonight's check</b><span className="r">{chk.date_label || ''} · window {d?.window_label || ''}</span></div>
-        {(chk.rows || []).map((x) => <div className="pe-r v" key={x.key}><span className="k">{x.label}</span><span className="mono">{x.value}</span><Tick ok={x.ok} /></div>)}
+        {(chk.rows || []).map((x) => <div className={`pe-r v ${(x.label || '').length <= 6 ? 'ck' : ''}`} key={x.key}><span className="k">{x.label}</span><span className="mono">{x.value}</span><Tick ok={x.ok} /></div>)}
         <div className="rnote">{chk.note}{!sw.enabled ? ' · switched off: no entry runs' : ''}{d?.market_label ? ` · quotes read ${d.market_label}` : ' · quotes appear once the strategy runs'}</div>
       </div>
       <Rules d={d} busy={busy} save={(v) => run(() => api.strangleRules({ values: v }))} reset={() => run(() => api.strangleRules({ reset: true }))} />
     </div>
     {legs.length ? <div className="rpanel pe-p">
-      <div className="ph"><b>Open legs · {modes.join(' + ') || 'paper'}</b><span className="r">entered {legs[0].entered_full} · expiry {legs[0].expiry_label}</span></div>
+      <div className="ph pe-gh"><b>Open legs · {modes.join(' + ') || 'paper'}</b><span className="r">entered {legs[0].entered_full} · expiry {legs[0].expiry_label} <GuideLink id="guide-strangle" /></span></div>
       <div className="ss-legs">
         {legs.map((p) => <LegCard key={p.id} p={p} busy={busy} onExit={() => exitLeg(p)} onSl={(x) => moveSl(p.id, x)} />)}
         {nights.map((n) => <NightBox key={n.night} n={n} />)}
       </div>
     </div>
-      : <div className="rpanel pe-p"><div className="ph"><b>Open legs</b><span className="r">none</span></div>
+      : <div className="rpanel pe-p"><div className="ph pe-gh"><b>Open legs</b><span className="r">none <GuideLink id="guide-strangle" /></span></div>
         <p className="muted small rempty">No leg open · {sw.enabled ? `the next entry is at ${d?.next_entry_label || '—'}` : 'switch Enabled on to sell in the window'}.</p></div>}
     <Book />
   </div>;

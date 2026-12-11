@@ -677,6 +677,22 @@ class Strangle:
 _dm, _dmt, _in = pb._dm, pb._dmt, pb._in
 
 
+def leg_extra(t: dict) -> dict:
+    """The card's derived lines for a short leg: premium kept (sell − mark as % of the sell), the stop's distance from the
+    mark ($ and % of the mark), the strike against BTC at entry (% above for a call, below for a put) and BTC now."""
+    sp, mark, stop = float(t["entry_px"] or 0), t.get("last_mark"), t.get("stop_px")
+    btc_in, btc_now = t.get("btc_in"), t.get("last_btc")
+    rj = t.get("rules_json") or {}
+    tp = rj.get("target_pct")
+    return {"kept_pct": None if mark is None or not sp else round((sp - mark) / sp * 100, 1),
+            "kept_target_pct": None if tp is None else round(100 - float(tp), 1),
+            "stop_away_usd": None if mark is None or stop is None else round(stop - mark, 2),
+            "stop_away_pct": None if mark is None or stop is None or not mark else round((stop / mark - 1) * 100, 0),
+            "btc_in": btc_in, "btc_now": btc_now,
+            "strike_vs_btc_pct": None if not btc_in else round(abs(t["strike"] / btc_in - 1) * 100, 1),
+            "strike_side": "above" if (btc_in and t["strike"] >= btc_in) else "below"}
+
+
 def leg_view(t: dict, now: float) -> dict:
     rj = t.get("rules_json") or {}
     mark = t.get("last_mark")
@@ -688,7 +704,19 @@ def leg_view(t: dict, now: float) -> dict:
             "stop_px": t["stop_px"], "target_px": t["target_px"], "stop_mult": rj.get("stop_mult"), "target_pct": rj.get("target_pct"),
             "pnl_usd": None if g is None else round(g, 2), "pnl_inr": None if g is None else round(g * k, 0),
             "fees_so_far": round(float(t["fees_usd"] or 0), 2), "time_exit_label": _dmt(t["time_exit_at"]), "time_exit_in": _in(t["time_exit_at"] - now),
-            "exit_error": t.get("exit_error"), **pb.sl_view(t)}
+            "exit_error": t.get("exit_error"), **leg_extra(t), **pb.sl_view(t)}
+
+
+def target_net(ls: list[dict]) -> float:
+    """The night's net if every open leg is bought back at its target (fees in and out), plus the closed legs' P&L."""
+    tot = 0.0
+    for t in ls:
+        if t["state"] == "closed":
+            tot += float(t.get("pnl_usd") or 0)
+        else:
+            out = pb.fee(t["target_px"], t["size"], t.get("last_btc") or t.get("btc_in"), t["contract_value"])
+            tot += (t["entry_px"] - t["target_px"]) * t["size"] * t["contract_value"] - float(t.get("fees_usd") or 0) - out
+    return tot
 
 
 def nights_view(opens: list[dict], now: float) -> list[dict]:
@@ -701,6 +729,8 @@ def nights_view(opens: list[dict], now: float) -> list[dict]:
         k = float(ls[0].get("usd_inr") or usd_inr())
         out.append({"night": night, "night_label": _dm(at_ist(night, "12:00")), "net_usd": round(net, 2), "net_inr": round(net * k, 0),
                     "cap_usd": cap, "cap_used_pct": None if cap <= 0 else round(max(0.0, -net) / cap * 100, 0),
+                    "premium_usd": round(sum(t["entry_px"] * t["size"] * t["contract_value"] for t in ls), 2),
+                    "target_net_usd": round(target_net(ls), 2),
                     "time_exit_label": _dmt(te), "time_exit_in": _in(te - now), "open": sum(1 for t in ls if t["state"] == "open")})
     return out
 
@@ -726,13 +756,22 @@ def state(svc: Optional[Strangle] = None, now: Optional[float] = None) -> dict:
         st = side_state(night, side, r)
         rows.append({"key": f"{side}_side", "label": f"{side.capitalize()} side · open / done tonight",
                      "value": f"{'open' if st['open'] else 'skipped' if st['skipped'] else 'none'} · {st['done']} of {r['max_per_side']}", "ok": st["can"]})
+    tonight = legs("night = ?", (night,))
     for side in SIDES:
+        mine = sorted((t for t in tonight if t["side"] == side), key=lambda t: t["id"])
+        if mine:                                       # entered tonight: what was sold (and its exit), not a live candidate
+            t = mine[-1]
+            val = f"sold {fmt(t['strike'])} {LETTER[side]} @ ${t['entry_px']:,.2f} · {ampm(ist(t['entry_at']))}"
+            if t["state"] == "closed":
+                val += (f" · bought back ${float(t['exit_px'] or 0):,.2f} ({REASONS.get(t['exit_reason'], t['exit_reason'])})"
+                        f" · {ampm(ist(t['exit_at']))}" if t.get("exit_at") else "")
+            rows.append({"key": f"{side}_pick", "label": side.capitalize(), "value": val, "ok": True})
+            continue
         c, n = (mk.get("cand") or {}).get(side), (mk.get("near") or {}).get(side)
         val = (f"{fmt(c['strike'])} {LETTER[side]} · ${fmt(c['bid'])} bid" if c else
                f"none · nearest {fmt(n['strike'])} {LETTER[side]} ${fmt(n['bid'])}" if n else "—")
         rows.append({"key": f"{side}_pick", "label": f"{side.capitalize()} it would sell (≤ ${cap})", "value": val,
                      "ok": True if c else False if (n or mk.get("cand")) else None})
-    tonight = legs("night = ?", (night,))
     loss = night_net(tonight) if tonight else 0.0
     rows.append({"key": "loss", "label": "Night loss so far / cap", "value": f"${fmt(max(0.0, -loss))} / " + (f"${fmt(r['loss_cap_usd'])}" if r["loss_cap_usd"] > 0 else "off"),
                  "ok": r["loss_cap_usd"] <= 0 or loss > -r["loss_cap_usd"]})
@@ -767,13 +806,17 @@ def _period(mode: str, days_n: int, now: float) -> tuple[list[dict], list[dict]]
 
 
 def totals(ts: list[dict]) -> dict:
+    """Closed legs only (their fees in and out); the open legs on their own line: unrealised (mark, before fees) and the
+    entry fees paid so far, counted in the results when the leg closes."""
     c = [t for t in ts if t["state"] == "closed"]
+    o = [t for t in ts if t["state"] != "closed"]
     p = [float(t["pnl_usd"] or 0) for t in c]
     won = sum(1 for x in p if x > 0)
     why = [t.get("exit_reason") for t in c]
     return {"nights": len({t["night"] for t in c}), "legs": len(c), "open": len(ts) - len(c), "won": won, "lost": sum(1 for x in p if x <= 0),
             "win_pct": round(won / len(c) * 100, 1) if c else None, "net_usd": round(sum(p), 2),
-            "net_inr": round(sum(float(t["pnl_inr"] or 0) for t in c), 0), "fees_usd": round(sum(float(t["fees_usd"] or 0) for t in ts), 2),
+            "net_inr": round(sum(float(t["pnl_inr"] or 0) for t in c), 0), "fees_usd": round(sum(float(t["fees_usd"] or 0) for t in c), 2),
+            "open_unreal_usd": round(sum(leg_pnl(t) or 0.0 for t in o), 2), "open_fees_usd": round(sum(float(t["fees_usd"] or 0) for t in o), 2),
             "avg_usd": round(sum(p) / len(c), 2) if c else None, "best_usd": round(max(p), 2) if p else None,
             "worst_usd": round(min(p), 2) if p else None, "stops": sum(1 for x in why if x in ("stop", "stop_delta")),
             "targets": sum(1 for x in why if x in ("target", "target_delta")), "time_exits": sum(1 for x in why if x in ("time", "expiry")),
@@ -789,7 +832,8 @@ def leg_row(t: dict) -> dict:
             "strike": t["strike"], "symbol": t["symbol"], "entry_label": ampm(ist(t["entry_at"])), "entry_px": t["entry_px"], "btc_in": t["btc_in"],
             "exit_label": _dmt(t["exit_at"]) if t.get("exit_at") else "open", "exit_px": t.get("exit_px"), "exit_reason": t.get("exit_reason"),
             "why": REASONS.get(t.get("exit_reason"), t.get("exit_reason")), "btc_out": t.get("btc_out"), "fees_usd": t.get("fees_usd"),
-            "pnl_usd": t.get("pnl_usd"), "pnl_inr": t.get("pnl_inr"), "state": t["state"], "sl_mode": t.get("sl_mode"), "sort": t["entry_at"]}
+            "pnl_usd": t.get("pnl_usd"), "pnl_inr": t.get("pnl_inr"), "state": t["state"], "sl_mode": t.get("sl_mode"), "sort": t["entry_at"],
+            "open_pnl_usd": None if t["state"] == "closed" or leg_pnl(t) is None else round(leg_pnl(t), 2)}
 
 
 def trades_view(mode: str = "all", days_n: int = 30, now: Optional[float] = None) -> dict:

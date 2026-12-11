@@ -796,6 +796,9 @@ def position_view(t: dict, now: float, r: dict) -> dict:
             "target_pct": (t.get("rules_json") or r).get("target_pct"), "stop_pct": (t.get("rules_json") or r).get("stop_pct"),
             "target_px": t["target_px"], "stop_px": t["stop_px"], "max_loss_usd": t["max_loss_usd"], "max_loss_px": t["max_loss_px"],
             "time_exit_label": _dmt(t["time_exit_at"]), "time_exit_in": _in(t["time_exit_at"] - now), "exit_error": t.get("exit_error"),
+            "stop_away_usd": None if mark is None else round(mark - max(t["stop_px"], t["max_loss_px"]), 2),
+            "stop_away_pct": None if not mark else round((max(t["stop_px"], t["max_loss_px"]) / mark - 1) * 100, 0),
+            "itm_pct": None if not t.get("btc_in") else round((t["strike"] / t["btc_in"] - 1) * 100, 1),
             "first": first, "note": f"max loss ${fmt(t['max_loss_px'])} sits {'under' if first == 'stop' else 'above'} the stop, so the "
                                     f"{first} comes first at {fmt(n * cv, 3).rstrip('0').rstrip('.')} BTC",
             **sl_view(t)}
@@ -853,14 +856,20 @@ def _period(mode: str, days_n: int, now: float) -> tuple[list[dict], list[dict]]
 
 
 def totals(ts: list[dict], nt: list[dict]) -> dict:
+    """Closed trades only (their fees in and out); an open put on its own line: unrealised (mark, before fees) and the
+    entry fees paid so far, counted in the results when it closes."""
     c = [t for t in ts if t["state"] == "closed"]
+    o = [t for t in ts if t["state"] != "closed"]
     p = [float(t["pnl_usd"] or 0) for t in c]
     won = sum(1 for x in p if x > 0)
     return {"trades": len(c), "open": len(ts) - len(c), "won": won, "lost": sum(1 for x in p if x <= 0),
             "win_pct": round(won / len(c) * 100, 1) if c else None, "net_usd": round(sum(p), 2),
-            "net_inr": round(sum(float(t["pnl_inr"] or 0) for t in c), 0), "fees_usd": round(sum(float(t["fees_usd"] or 0) for t in ts), 2),
+            "net_inr": round(sum(float(t["pnl_inr"] or 0) for t in c), 0), "fees_usd": round(sum(float(t["fees_usd"] or 0) for t in c), 2),
             "avg_usd": round(sum(p) / len(c), 2) if c else None, "best_usd": round(max(p), 2) if p else None,
-            "worst_usd": round(min(p), 2) if p else None, "no_trade_days": len(nt)}
+            "worst_usd": round(min(p), 2) if p else None, "no_trade_days": len(nt),
+            "open_unreal_usd": round(sum((t["last_mark"] - t["entry_px"]) * t["size"] * t["contract_value"] for t in o
+                                         if t.get("last_mark") is not None), 2),
+            "open_fees_usd": round(sum(float(t["fees_usd"] or 0) for t in o), 2)}
 
 
 def trade_row(t: dict) -> dict:
