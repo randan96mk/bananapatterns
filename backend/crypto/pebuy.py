@@ -17,6 +17,11 @@
   real      only with DELTA_API_KEY / DELTA_API_SECRET in .env and the Real switch on (pebuy_delta.py: one IOC limit at
             the ask / bid, then a market order for the rest); an error → the trade runs on paper, a red line on screen and
             a Telegram line "Delta real: <reason> · paper used"; never retried blindly
+  SL on Delta (real only) the put goes in with its stop + target resting on Delta (pebuy_delta.enter_protected: bracket on
+            entry → bracket after the fill → standalone stop orders → "app_watch"); SL = the closer of entry × (1 − stop %)
+            and entry − max loss / BTC size, TP = entry × (1 + target %), on the product's tick. Each ~5 s the app reads
+            Delta's stop / target orders: a fill there closes the trade "stop (Delta)" / "target (Delta)". Before any exit
+            the app starts itself, the resting orders are cancelled first. The SL can be moved from the card (PUT …/sl).
 Every default lives in RULES / SWITCHES; the saved values sit in crypto_pe_config (validated). Records never deleted."""
 
 import csv
@@ -43,6 +48,7 @@ SYMBOL = "BTCUSD"
 TICKER_URL = sc.TICKER_URL
 PUTS_URL = "https://api.india.delta.exchange/v2/tickers"
 PUTS_PARAMS = {"contract_types": "put_options", "underlying_asset_symbols": "BTC"}
+PRODUCT_URL = "https://api.india.delta.exchange/v2/products/{symbol}"
 CONTRACT_BTC = sc.BTC_PER_CONTRACT          # 1 contract = 0.001 BTC
 EXPIRY_UTC = (12, 0)                       # Delta's daily options expire 12:00 UTC = 5:30 PM IST
 DAY_START = (17, 30)                       # the trading day: 17:30 → 17:29 IST
@@ -56,7 +62,7 @@ MARKET_EVERY_S = 55
 DAYS = ("Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun")
 EXPIRIES = {"next_daily": "next daily (5:30 PM)"}
 REASONS = {"target": "target", "stop": "stop", "max_loss": "max loss", "time": "time", "kill": "kill", "exit_now": "exit now",
-           "expiry": "expiry"}
+           "expiry": "expiry", "stop_delta": "stop (Delta)", "target_delta": "target (Delta)"}
 
 RULES = {"win_start": "18:00", "win_end": "18:04", "ema_fast_len": 21, "ema_fast_tf": "5m", "ema_slow_len": 21, "ema_slow_tf": "1h",
          "target_delta": -0.70, "expiry": "next_daily", "size": 1000, "target_pct": 50.0, "stop_pct": 50.0, "max_loss_usd": 1000.0,
@@ -68,7 +74,8 @@ FLOATS = ("target_delta", "target_pct", "stop_pct", "max_loss_usd", "capital_usd
 HM = re.compile(r"^([01]\d|2[0-3]):[0-5]\d$")
 TRADE_COLS = ("day", "mode", "symbol", "product_id", "strike", "expiry_at", "size", "contract_value", "entry_at", "entry_px", "entry_bid",
               "entry_ask", "entry_mark", "delta_in", "btc_in", "ema_fast", "ema_slow", "target_px", "stop_px", "max_loss_usd",
-              "max_loss_px", "time_exit_at", "fees_usd", "usd_inr", "entry_order_ids", "state", "rules_json", "events_json")
+              "max_loss_px", "time_exit_at", "fees_usd", "usd_inr", "entry_order_ids", "state", "rules_json", "events_json",
+              "sl_mode", "sl_order_ids", "tp_order_ids", "bracket_id", "delta_sl", "delta_tp", "sl_log")
 
 
 def _now() -> float:
@@ -337,13 +344,17 @@ def exit_reason(t: dict, mark: Optional[float], now: float) -> Optional[str]:
 
 def _dec(r) -> dict:
     d = dict(r)
-    for k in ("rules_json", "events_json", "checks_json"):
+    for k in ("rules_json", "events_json", "checks_json", "sl_log", "sl_order_ids", "tp_order_ids"):
         if k in d:
             try:
-                d[k] = json.loads(d[k]) if d[k] else ({} if k != "events_json" else [])
+                d[k] = json.loads(d[k]) if d[k] else ({} if k in ("rules_json", "checks_json") else [])
             except ValueError:
-                d[k] = {}
+                d[k] = {} if k in ("rules_json", "checks_json") else []
     return d
+
+
+def sl_log_add(log: list, now: float, lines: list[str]) -> list:
+    return list(log or []) + [[int(now), x] for x in lines]
 
 
 def trades(where: str = "1", args: tuple = (), order: str = "id DESC") -> list[dict]:
@@ -394,6 +405,7 @@ class PeBuy:
         self.real_error: Optional[dict] = None
         self.last_error: Optional[str] = None
         self.running = False
+        self.ticks: dict = {}
 
     # telegram
     def send(self, key: str, lines: list[str]) -> bool:
@@ -433,6 +445,16 @@ class PeBuy:
         except Exception as exc:
             self.last_error = f"option ticker: {type(exc).__name__}: {str(exc)[:100]}"
             return None
+
+    def tick(self, symbol: str) -> float:
+        """The product's tick size (Delta public products), else pebuy_delta.DEFAULT_TICK."""
+        if symbol not in self.ticks:
+            try:
+                res = self.client.get(PRODUCT_URL.format(symbol=symbol), {}, timeout=sc.TICKER_TIMEOUT_S).get("result") or {}
+                self.ticks[symbol] = _f(res.get("tick_size")) or dx.DEFAULT_TICK
+            except Exception:
+                return dx.DEFAULT_TICK
+        return self.ticks[symbol]
 
     def puts(self) -> list[dict]:
         body = self.client.get(PUTS_URL, dict(PUTS_PARAMS), timeout=10)
@@ -509,15 +531,18 @@ class PeBuy:
         cost = p["ask"] * r["size"] * CONTRACT_BTC
         if cost > r["capital_usd"]:
             return f"no trade · premium ${cost:,.0f} > capital ${r['capital_usd']:,.0f}"
-        mode, px, fees, ids = self.mode_now(), p["ask"], None, []
+        mode, px, fees, ids, prot = self.mode_now(), p["ask"], None, [], None
         if mode == "real":
+            tick = self.tick(p["symbol"])
             try:
-                f = self.private().fill(p["product_id"], r["size"], "buy", p["ask"])
+                prot = dx.enter_protected(self.private(), p["product_id"], r["size"], "buy", p["ask"],
+                                          lambda x: dx.levels_long(x, r["stop_pct"], r["max_loss_usd"], r["size"], r["target_pct"], tick, CONTRACT_BTC), tick)
+                f = prot["fill"]
                 px, ids = f["px"], f["order_ids"]
                 fees = f["fees"] or None
             except dx.DeltaError as exc:
                 self._real_failed(now, "entry", exc)
-                mode = "paper"
+                mode, prot = "paper", None
         if fees is None:
             fees = fee(px, r["size"], p["spot"] or mk.get("btc"))
         cv = CONTRACT_BTC
@@ -528,7 +553,12 @@ class PeBuy:
              "target_px": round(px * (1 + r["target_pct"] / 100.0), 2), "stop_px": round(px * (1 - r["stop_pct"] / 100.0), 2),
              "max_loss_usd": r["max_loss_usd"], "max_loss_px": round(px - r["max_loss_usd"] / (r["size"] * cv), 2),
              "time_exit_at": min(time_exit, p["expiry_at"]) if p["expiry_at"] else time_exit, "fees_usd": round(fees, 4), "usd_inr": usd_inr(),
-             "entry_order_ids": json.dumps(ids), "state": "open", "rules_json": json.dumps(r), "events_json": json.dumps([[int(now), p["mark"], mk.get("btc")]])}
+             "entry_order_ids": json.dumps(ids), "state": "open", "rules_json": json.dumps(r), "events_json": json.dumps([[int(now), p["mark"], mk.get("btc")]]),
+             "sl_mode": None, "sl_order_ids": None, "tp_order_ids": None, "bracket_id": None, "delta_sl": None, "delta_tp": None, "sl_log": None}
+        if prot:
+            t.update({"sl_mode": prot["sl_mode"], "sl_order_ids": json.dumps(prot["sl_order_ids"]), "tp_order_ids": json.dumps(prot["tp_order_ids"]),
+                      "bracket_id": None if prot["bracket_id"] is None else str(prot["bracket_id"]), "delta_sl": prot["sl"], "delta_tp": prot["tp"],
+                      "sl_log": json.dumps(sl_log_add([], now, prot["log"]))})
         with get_db() as conn:
             cur = conn.execute(f"INSERT INTO crypto_pe_trades ({', '.join(TRADE_COLS)}) VALUES ({', '.join('?' * len(TRADE_COLS))})",
                                tuple(t[k] for k in TRADE_COLS))
@@ -539,9 +569,15 @@ class PeBuy:
                                              f"{r['size']} @ ${fmt(px, 1)} (ask) · delta {fmt(p['delta'], 2)} · BTC {fmt(mk.get('btc'))}",
                                              f"target ${fmt(t['target_px'], 1)} · stop ${fmt(t['stop_px'], 1)} · max loss ${fmt(r['max_loss_usd'])} · "
                                              f"time exit {ist(t['time_exit_at']).day} {ist(t['time_exit_at']):%b} {ampm(ist(t['time_exit_at']))}"])
+        if prot and prot["alert"]:
+            self.send(f"pebuy|slalert|{t['id']}", [f"₿ PE buyer · REAL · {fmt(p['strike'])} P: {prot['alert']} (SL ${fmt(prot['sl'], 1)})"])
         return t
 
     def watch(self, t: dict, now: float, force: Optional[str] = None) -> Optional[dict]:
+        if force is None and dx.on_delta(t) and not t.get("exit_error"):
+            x = self.delta_fill(t, now)
+            if x:
+                return x
         q = self.option(t["symbol"])
         kw: dict = {}
         if q:
@@ -552,10 +588,80 @@ class PeBuy:
                 kw["events_json"] = ev
             _update(t["id"], **kw)
             t.update(kw)
-        reason = force or (None if t.get("exit_error") else exit_reason(t, q["mark"] if q else None, now))
+        reason = force or (None if t.get("exit_error") else self._reason(t, q["mark"] if q else None, now))
         if reason is None:
             return None
         return self.close(t, now, reason, q)
+
+    @staticmethod
+    def _reason(t: dict, mark: Optional[float], now: float) -> Optional[str]:
+        """Paper: exit_reason. Real with the SL on Delta: Delta holds the stop (and the target when it rests there); the
+        app keeps time / expiry. app_watch: the app's SL is delta_sl (the closer of the stop and the max loss)."""
+        if t.get("mode") != "real" or not t.get("sl_mode"):
+            return exit_reason(t, mark, now)
+        if mark is not None:
+            if not (dx.on_delta(t) and dx.tp_on_delta(t)) and mark >= t["target_px"]:
+                return "target"
+            if not dx.on_delta(t) and t.get("delta_sl") is not None and mark <= t["delta_sl"]:
+                return "stop"
+        if now >= t["time_exit_at"]:
+            return "time"
+        if t.get("expiry_at") and now >= t["expiry_at"]:
+            return "expiry"
+        return None
+
+    def delta_fill(self, t: dict, now: float) -> Optional[dict]:
+        """A real put whose stop / target rests on Delta: did it fill there? Then the trade closes at Delta's fill."""
+        try:
+            c = self.private()
+            hit = dx.poll_protection(c, t)
+        except dx.DeltaError as exc:
+            self.last_error = f"#{t['id']} Delta order check: {exc.reason}"
+            return None
+        if not hit:
+            return None
+        kind = hit["kind"]
+        if kind is None:                                # flat on Delta: the nearer level is the one that filled
+            m = t.get("last_mark")
+            kind = "stop" if m is not None and t.get("delta_tp") is not None and abs(m - (t.get("delta_sl") or 0)) < abs(m - t["delta_tp"]) else \
+                "target" if m is not None else "stop"
+        px = hit["px"] if hit["px"] is not None else (t.get("delta_sl") if kind == "stop" else t.get("delta_tp"))
+        log = [f"{kind} filled on Delta @ {fmt(px, 1)}"]
+        for oid in hit.get("siblings") or []:
+            try:
+                c.cancel(oid, t["product_id"])
+                log.append(f"sibling #{oid} cancelled ✓")
+            except dx.DeltaError as exc:
+                log.append(f"sibling #{oid} cancel failed: {exc.reason}")
+        _update(t["id"], sl_log=sl_log_add(t.get("sl_log"), now, log))
+        t["sl_log"] = sl_log_add(t.get("sl_log"), now, log)
+        return self.finish(t, now, f"{kind}_delta", px, hit.get("fees"), [hit["order_id"]] if hit.get("order_id") else [], None)
+
+    def edit_sl(self, tid: int, price: float, now: Optional[float] = None) -> dict:
+        """Moves an open REAL put's SL (below the mark). {ok, reason, sl}. Rejected by Delta: the old SL stays."""
+        now = self.clock() if now is None else float(now)
+        with self._lock:
+            ts = [t for t in open_trades() if t["id"] == int(tid)]
+            if not ts:
+                raise ValueError(f"no open trade #{tid}")
+            t = ts[0]
+            if t["mode"] != "real" or not t.get("sl_mode"):
+                raise ValueError("the SL box is for REAL trades (paper: the app watches the rules)")
+            new = dx.round_tick(float(price), self.tick(t["symbol"]))
+            mark = t.get("last_mark")
+            if new <= 0:
+                raise ValueError("the SL must be above 0")
+            if mark is not None and new >= mark:
+                raise ValueError(f"a long put's SL must be below the mark (${fmt(mark, 1)})")
+            old = t.get("delta_sl")
+            try:
+                dx.edit_sl(self.private(), t, new)
+            except dx.DeltaError as exc:
+                _update(t["id"], sl_log=sl_log_add(t.get("sl_log"), now, [f"SL {dx.money(old)} → {dx.money(new)} rejected: {exc.reason}"]))
+                return {"ok": False, "reason": exc.reason, "sl": old}
+            where = "Delta ✓" if dx.on_delta(t) else "app"
+            _update(t["id"], delta_sl=new, sl_log=sl_log_add(t.get("sl_log"), now, [f"SL {dx.money(old)} → {dx.money(new)} ({where})"]))
+            return {"ok": True, "reason": None, "sl": new}
 
     def close(self, t: dict, now: float, reason: str, q: Optional[dict]) -> Optional[dict]:
         bid = (q or {}).get("bid") or (q or {}).get("mark") or t.get("last_bid") or t.get("last_mark")
@@ -564,20 +670,29 @@ class PeBuy:
             return None
         px, fees_out, ids = bid, None, []
         if t["mode"] == "real":
+            c = self.private()
+            if dx.on_delta(t):                          # the resting stop / target go first; a failed cancel is logged, the exit goes on
+                log = dx.cancel_protection(c, t)
+                t["sl_log"] = sl_log_add(t.get("sl_log"), now, log)
+                _update(t["id"], sl_log=t["sl_log"], sl_mode="app_watch")
+                t["sl_mode"] = "app_watch"
             try:
-                f = self.private().fill(t["product_id"], t["size"], "sell", bid)
+                f = c.fill(t["product_id"], t["size"], "sell", bid)
                 px, ids, fees_out = f["px"], f["order_ids"], (f["fees"] or None)
             except dx.DeltaError as exc:
                 self._real_failed(now, "exit", exc)
                 _update(t["id"], exit_error=exc.reason)
                 return None
+        return self.finish(t, now, reason, px, fees_out, ids, q)
+
+    def finish(self, t: dict, now: float, reason: str, px: float, fees_out: Optional[float], ids: list, q: Optional[dict]) -> dict:
         spot = (q or {}).get("spot") or t.get("last_btc")
         if fees_out is None:
             fees_out = fee(px, t["size"], spot, t["contract_value"])
         fees = float(t["fees_usd"] or 0) + fees_out
         pnl = (px - t["entry_px"]) * t["size"] * t["contract_value"] - fees
         risk = min((t["entry_px"] - t["stop_px"]) * t["size"] * t["contract_value"], t["max_loss_usd"])
-        kw = {"exit_at": now, "exit_px": px, "exit_bid": (q or {}).get("bid"), "exit_mark": (q or {}).get("mark"), "exit_reason": reason,
+        kw = {"exit_at": now, "exit_px": px, "exit_bid": (q or {}).get("bid"), "exit_mark": (q or {}).get("mark", t.get("last_mark")), "exit_reason": reason,
               "btc_out": spot, "delta_out": (q or {}).get("delta"), "fees_usd": round(fees, 4), "pnl_usd": round(pnl, 4),
               "pnl_inr": round(pnl * float(t["usd_inr"] or usd_inr()), 2), "r": round(pnl / risk, 3) if risk > 0 else None,
               "exit_order_ids": json.dumps(ids), "exit_error": None, "state": "closed"}
@@ -682,7 +797,18 @@ def position_view(t: dict, now: float, r: dict) -> dict:
             "target_px": t["target_px"], "stop_px": t["stop_px"], "max_loss_usd": t["max_loss_usd"], "max_loss_px": t["max_loss_px"],
             "time_exit_label": _dmt(t["time_exit_at"]), "time_exit_in": _in(t["time_exit_at"] - now), "exit_error": t.get("exit_error"),
             "first": first, "note": f"max loss ${fmt(t['max_loss_px'])} sits {'under' if first == 'stop' else 'above'} the stop, so the "
-                                    f"{first} comes first at {fmt(n * cv, 3).rstrip('0').rstrip('.')} BTC"}
+                                    f"{first} comes first at {fmt(n * cv, 3).rstrip('0').rstrip('.')} BTC",
+            **sl_view(t)}
+
+
+def sl_view(t: dict) -> dict:
+    """The SL-on-Delta part of a REAL card: the chip, the levels, the last log lines, the red alert (app watching)."""
+    real = t.get("mode") == "real" and bool(t.get("sl_mode"))
+    log = t.get("sl_log") or []
+    return {"sl_mode": t.get("sl_mode") if real else None, "sl_chip": dx.SL_MODES.get(t.get("sl_mode")) if real else None,
+            "delta_sl": t.get("delta_sl"), "delta_tp": t.get("delta_tp"), "sl_editable": real,
+            "sl_alert": "SL not on Delta — app watching" if real and t.get("sl_mode") == "app_watch" else None,
+            "sl_log": [{"label": ampm(ist(x[0])), "text": x[1]} for x in log[-6:] if isinstance(x, list) and len(x) == 2]}
 
 
 def state(svc: Optional[PeBuy] = None, now: Optional[float] = None) -> dict:

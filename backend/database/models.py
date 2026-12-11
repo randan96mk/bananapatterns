@@ -563,6 +563,24 @@ CREATE TABLE IF NOT EXISTS crypto_pe_trades (
 CREATE INDEX IF NOT EXISTS idx_crypto_pe_trades_day ON crypto_pe_trades(day, id);
 CREATE TABLE IF NOT EXISTS crypto_pe_days (day TEXT PRIMARY KEY, decided_at REAL NOT NULL, mode TEXT NOT NULL DEFAULT 'paper',
     decision TEXT NOT NULL CHECK(decision IN ('trade', 'no_trade')), reason TEXT, checks_json TEXT, trade_id INTEGER);
+-- ₿ Strangle seller (backend/crypto/strangle.py): one BTC call + one put sold each night (21:30–21:45 IST) on Delta
+-- Exchange India, the next daily expiry, each leg with its own stop / target / time exit and a night loss cap. night = the
+-- evening's IST date (17:30 → 17:29 IST) as YYYY-MM-DD; side call | put; times unix seconds; prices USD; size in contracts.
+-- sl_* = the exchange-side stop on REAL legs (pebuy_delta.enter_protected). Never deleted.
+CREATE TABLE IF NOT EXISTS crypto_strangle_config (key TEXT PRIMARY KEY, value TEXT NOT NULL, updated REAL);
+CREATE TABLE IF NOT EXISTS crypto_strangle_trades (
+    id INTEGER PRIMARY KEY AUTOINCREMENT, night TEXT NOT NULL, mode TEXT NOT NULL DEFAULT 'paper' CHECK(mode IN ('paper', 'real')),
+    side TEXT NOT NULL CHECK(side IN ('call', 'put')), symbol TEXT NOT NULL, product_id INTEGER, strike REAL, expiry_at REAL,
+    size INTEGER NOT NULL, contract_value REAL NOT NULL, entry_at REAL NOT NULL, entry_px REAL NOT NULL, entry_bid REAL, entry_ask REAL,
+    entry_mark REAL, btc_in REAL, stop_px REAL, target_px REAL, time_exit_at REAL, exit_at REAL, exit_px REAL, exit_ask REAL,
+    exit_mark REAL, exit_reason TEXT, btc_out REAL, fees_usd REAL, pnl_usd REAL, pnl_inr REAL, usd_inr REAL, entry_order_ids TEXT,
+    exit_order_ids TEXT, last_mark REAL, last_bid REAL, last_ask REAL, last_btc REAL, last_at REAL, exit_error TEXT,
+    state TEXT NOT NULL DEFAULT 'open' CHECK(state IN ('open', 'closed')), rules_json TEXT, events_json TEXT,
+    sl_mode TEXT, sl_order_ids TEXT, tp_order_ids TEXT, bracket_id TEXT, delta_sl REAL, delta_tp REAL, sl_log TEXT);
+CREATE INDEX IF NOT EXISTS idx_crypto_strangle_trades_night ON crypto_strangle_trades(night, side, id);
+CREATE TABLE IF NOT EXISTS crypto_strangle_days (night TEXT NOT NULL, side TEXT NOT NULL CHECK(side IN ('call', 'put', 'night')),
+    decided_at REAL NOT NULL, mode TEXT NOT NULL DEFAULT 'paper', decision TEXT NOT NULL CHECK(decision IN ('skipped', 'off')),
+    reason TEXT, PRIMARY KEY (night, side));
 CREATE TABLE IF NOT EXISTS ingest_runs (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     kind TEXT NOT NULL,
@@ -607,6 +625,9 @@ def init_db(path: Optional[str] = None) -> None:
         conn.execute("CREATE INDEX IF NOT EXISTS idx_market_reads_book ON market_reads(book, interval, symbol, at)")
         _drop_track_record(conn)
         _migrate_crypto_scores(conn)
+        for c, decl in (("sl_mode", "TEXT"), ("sl_order_ids", "TEXT"), ("tp_order_ids", "TEXT"), ("bracket_id", "TEXT"),
+                        ("delta_sl", "REAL"), ("delta_tp", "REAL"), ("sl_log", "TEXT")):
+            _add_column(conn, "crypto_pe_trades", c, decl)           # ₿ the PE buyer's SL on Delta (real trades only)
         n = conn.execute("DELETE FROM guard_positions WHERE source = 'kite'").rowcount   # Kite holdings: never again
         if n:
             print(f"Removed {n} guard position(s) that came from Kite holdings (the app no longer reads them)")

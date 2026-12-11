@@ -56,13 +56,41 @@ function Rules({ d, busy, save, reset }) {
   </div>;
 }
 
-function Position({ p, busy, onExit }) {
+// The SL-on-Delta strip of a REAL card (PE buyer + Strangle seller): the mode chip, the SL now, an editable SL + "Update on
+// Delta" (PUT …/sl; a rejected move keeps the old SL and shows Delta's reason in red), the last log lines.
+export function SlBox({ p, onSave, busy }) {
+  const [v, setV] = useState('');
+  const [msg, setMsg] = useState(null);
+  if (!p?.sl_editable) return null;
+  const cur = N(p.delta_sl) ?? N(p.stop_px);
+  const watch = p.sl_mode === 'app_watch';
+  const go = async () => {
+    const x = Number(v);
+    if (!(x > 0)) { setMsg({ bad: true, t: 'enter the new SL price' }); return; }
+    try {
+      const r = await onSave(x);
+      if (r?.ok) { setMsg({ bad: false, t: `SL ${usd(cur, false, 2)} → ${usd(r.sl, false, 2)} (${watch ? 'app' : 'Delta ✓'})` }); setV(''); }
+      else setMsg({ bad: true, t: `Delta rejected: ${r?.reason || 'unknown'} · SL stays ${usd(r?.sl ?? cur, false, 2)}` });
+    } catch (e) { setMsg({ bad: true, t: e.message }); }
+  };
+  const log = Array.isArray(p.sl_log) ? p.sl_log.slice(-3) : [];
+  return <div className="pe-sl">
+    <div className="pe-r"><span className={`pe-chip ${watch ? 'bad' : ''}`}>{p.sl_chip}</span><span className="k">SL now <span className="mono">{usd(cur, false, 2)}</span></span>
+      <input className="pe-in" inputMode="decimal" value={v} placeholder={cur == null ? '' : String(cur)} onChange={(e) => setV(e.target.value)} aria-label="new SL" />
+      <button type="button" className="btn small" disabled={busy || !v} onClick={go}>{watch ? 'Update SL' : 'Update on Delta'}</button></div>
+    {msg && <div className={`rnote ${msg.bad ? 'down' : 'up'}`}>{msg.t}</div>}
+    {log.length ? <div className="rnote pe-sllog">{log.map((x, i) => <span key={i}>{x.label} · {x.text}</span>)}</div> : null}
+  </div>;
+}
+
+function Position({ p, busy, onExit, onSl }) {
   const lo = Math.min(N(p.stop_px) ?? 0, N(p.max_loss_px) ?? 0), hi = N(p.target_px) ?? 1;
   const at = (x) => `${Math.max(0, Math.min(100, ((x - lo) / ((hi - lo) || 1)) * 100))}%`;
   const prem = N(p.premium_usd);
   return <div className="rpanel pe-p">
     <div className="ph"><b>Open position · {p.mode === 'real' ? 'real' : 'paper'}</b><span className="r">{p.symbol} · {f0(p.strike)} P · exp {p.expiry_label}</span></div>
     {p.exit_error && <div className="rbanner bad">Exit failed on Delta: {p.exit_error} · the put is still open · press “Exit now…” to try again</div>}
+    {p.sl_alert && <div className="rbanner bad">{p.sl_alert}</div>}
     <div className="pe-pos">
       <div><div className="pe-r v"><span className="k">Entered</span><span className="mono">{p.entered_label} @ {usd(p.entry_px)} (ask)</span></div>
         <div className="pe-r v"><span className="k">Delta at entry · BTC</span><span className="mono">{dl(p.delta_in)} · {f0(p.btc_in)}</span></div>
@@ -78,6 +106,7 @@ function Position({ p, busy, onExit }) {
       {N(p.mark) != null && <i style={{ left: at(N(p.mark)), background: 'var(--blue)' }} />}<i style={{ left: at(hi), background: 'var(--ok)' }} /></div>
     <div className="rnote pe-note"><span>stop {usd(p.stop_px)} ← entry {usd(p.entry_px)} · now {usd(p.mark)} → target {usd(p.target_px)} · first hit closes ({p.note})</span>
       <button type="button" className="btn ghost small" disabled={busy} onClick={onExit}>Exit now…</button></div>
+    <SlBox p={p} busy={busy} onSave={onSl} />
   </div>;
 }
 
@@ -150,6 +179,12 @@ export default function PeBuyerPage({ tabs }) {
     run(() => api.peBuySwitch(name, on, name === 'real' && on));
   };
   const kill = () => { if (window.confirm('Kill: close the open put now and block new entries until the kill switch is turned off?')) run(api.peBuyKill); };
+  const moveSl = async (id, price) => {
+    const r = await api.peBuySl(id, price);
+    if (r?.state?.switches) push('crypto_pebuy', r.state);
+    reload();
+    return r;
+  };
   const exitNow = () => { if (window.confirm('Exit now?\n\nSells the open put at the bid (the mark when there is no bid).')) run(api.peBuyExit); };
   const chk = d?.check || {};
   const winTxt = d?.window_label || '';
@@ -188,7 +223,7 @@ export default function PeBuyerPage({ tabs }) {
       </div>
       <Rules d={d} busy={busy} save={(v) => run(() => api.peBuyRules({ values: v }))} reset={() => run(() => api.peBuyRules({ reset: true }))} />
     </div>
-    {pos.length ? pos.map((p) => <Position key={p.id} p={p} busy={busy} onExit={exitNow} />)
+    {pos.length ? pos.map((p) => <Position key={p.id} p={p} busy={busy} onExit={exitNow} onSl={(x) => moveSl(p.id, x)} />)
       : <div className="rpanel pe-p"><div className="ph"><b>Open position</b><span className="r">none</span></div>
         <p className="muted small rempty">No put open · {sw.enabled ? `the next check is at ${d?.next_check_label || '—'}` : 'switch Enabled on to check the window'}.</p></div>}
     <Trades />
