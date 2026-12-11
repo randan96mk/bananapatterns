@@ -249,4 +249,5 @@ export const strangleExit = (leg) => req('POST', '/api/crypto/strangle/exit', { 
 export const strangleKill = () => req('POST', '/api/crypto/strangle/kill', {});
 export const strangleSl = (leg, price) => req('PUT', '/api/crypto/strangle/sl', { leg, price });   // REAL only: moves the SL on Delta
 export const strangleTrades = (mode = 'all', days = 30) => req('GET', `/api/crypto/strangle/trades?mode=${encodeURIComponent(mode)}&days=${encodeURIComponent(days)}`);
+export const strategyGuide = () => req('GET', '/api/strategies/guide');
 export const strangleExportUrl = (mode = 'all', days = 30) => `/api/crypto/strangle/export.csv?mode=${encodeURIComponent(mode)}&days=${encodeURIComponent(days)}`;

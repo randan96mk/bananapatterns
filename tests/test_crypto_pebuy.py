@@ -326,7 +326,8 @@ def test_trades_filter_by_mode_and_totals_by_mode():
     assert [r["mode"] for r in pb.trades_view("real", 30, now=T0)["rows"]] == ["real"]
     T = v["totals"]
     assert T["all"] == {"trades": 2, "open": 1, "won": 1, "lost": 1, "win_pct": 50.0, "net_usd": 89.0 - 416.0, "net_inr": round((89 - 416) * 85),
-                        "fees_usd": 3.0, "avg_usd": (89.0 - 416.0) / 2, "best_usd": 89.0, "worst_usd": -416.0, "no_trade_days": 1}
+                        "fees_usd": 2.0, "avg_usd": (89.0 - 416.0) / 2, "best_usd": 89.0, "worst_usd": -416.0, "no_trade_days": 1,
+                        "open_unreal_usd": 0, "open_fees_usd": 1.0}                    # the open put's fee waits for its close
     assert T["paper"]["trades"] == 1 and T["paper"]["won"] == 1 and T["paper"]["net_usd"] == 89.0 and T["paper"]["no_trade_days"] == 1
     assert T["real"]["trades"] == 1 and T["real"]["lost"] == 1 and T["real"]["worst_usd"] == -416.0 and T["real"]["no_trade_days"] == 0
     assert pb.trades_view("all", 6, now=T0)["totals"]["all"]["trades"] == 1                      # the period follows ?days

@@ -102,6 +102,7 @@ export default function App() {
   useEffect(() => {
     const on = () => setTab(fromHash());
     window.addEventListener('popstate', on);
+    window.addEventListener('hashchange', on);           // 📘 a "How it works" link (#/strategies/strategies/guide-<key>)
     let g = 0;                                            // "g" then a letter: jump to a section (like GitHub / Gmail)
     const typing = (e) => /input|textarea|select/i.test(e.target.tagName) || e.target.isContentEditable;
     const key = (e) => {
@@ -118,7 +119,7 @@ export default function App() {
       }
     };
     window.addEventListener('keydown', key);
-    return () => { window.removeEventListener('popstate', on); window.removeEventListener('keydown', key); };
+    return () => { window.removeEventListener('popstate', on); window.removeEventListener('hashchange', on); window.removeEventListener('keydown', key); };
   }, []);
 
   const loadKite = useCallback(async (verify = false) => {

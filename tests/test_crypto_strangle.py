@@ -284,12 +284,16 @@ def test_state_view_tonight_legs_and_night_box():
     s = st.state(e, now=T0 + 310)
     assert [r["key"] for r in s["check"]["rows"]] == ["day", "window", "call_side", "put_side", "call_pick", "put_pick", "loss"]
     assert s["check"]["rows"][2]["value"] == "open · 1 of 1"
-    assert s["check"]["rows"][4]["value"] == "93,500 C · $68 bid"
+    assert s["check"]["rows"][4]["value"] == "sold 93,500 C @ $68.00 · 9:30 PM" and s["check"]["rows"][4]["label"] == "Call"
     L = {x["side"]: x for x in s["legs"]}
     assert L["call"]["pnl_usd"] == 46.0 and L["put"]["pnl_usd"] == -57.0 and L["call"]["label"] == "CALL 93,500"
+    assert L["call"]["kept_pct"] == pytest.approx((68 - 22) / 68 * 100, abs=0.1) and L["call"]["kept_target_pct"] == 85
+    assert L["call"]["stop_away_usd"] == pytest.approx(68 * 3 - 22) and L["call"]["strike_side"] == "above"
+    assert L["put"]["strike_side"] == "below" and L["put"]["strike_vs_btc_pct"] == pytest.approx((1 - 89000 / 91240) * 100, abs=0.1)
     assert L["call"]["sl_chip"] is None                                                          # paper: no SL-on-Delta chip
     n = s["nights"][0]
     assert n["net_usd"] == pytest.approx(-11 - L["call"]["fees_so_far"] - L["put"]["fees_so_far"], abs=0.02) and n["cap_usd"] == 300
+    assert n["premium_usd"] == pytest.approx(68 + 64) and n["target_net_usd"] < (68 + 64) * 0.85
     assert s["expiry_label"] == "5:30 PM tomorrow" and s["window_label"] == "9:30–9:45 PM"
 
 
@@ -320,7 +324,7 @@ def test_totals_by_mode_and_rows_grouped_by_night():
                                                                         ("2026-12-03", "leg", "put")]
     A = v["totals"]["all"]
     assert A["nights"] == 2 and A["legs"] == 3 and A["open"] == 1 and A["won"] == 2 and A["lost"] == 1
-    assert A["net_usd"] == pytest.approx(55.1 - 123 + 39) and A["fees_usd"] == 4.0 and A["stops"] == 1 and A["targets"] == 1 and A["time_exits"] == 1
+    assert A["net_usd"] == pytest.approx(55.1 - 123 + 39) and A["fees_usd"] == 3.0 and A["open_fees_usd"] == 1.0 and A["stops"] == 1 and A["targets"] == 1 and A["time_exits"] == 1
     assert A["best_usd"] == 55.1 and A["worst_usd"] == -123.0
     R = v["totals"]["real"]
     assert R["legs"] == 1 and R["nights"] == 1 and R["net_usd"] == 39.0
