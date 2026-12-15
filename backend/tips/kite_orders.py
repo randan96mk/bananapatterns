@@ -47,6 +47,7 @@ to Kite (the app's own Kite Connect session) by button click, each click through
             the channel on an open position and tells you; backend/tips/kite_check.py checks every Kite event."""
 
 import json
+import math
 import re
 import threading
 import time as _time
@@ -74,6 +75,10 @@ ARMED = ("armed", "armed_watch", "armed_wait")  # an entry not filled yet: resti
 WORKING = ARMED + ("entered",)                 # a hint with something on Kite (or armed for it)
 ARM_KEYS = ("kind", "order_type", "price", "trigger", "level", "level_kind", "index", "dir", "text", "what")
 CHASE_MAX = 0.10                               # a level already passed by more than this is not chased at market
+MARGIN_RE = re.compile(r"insufficient\s+funds.*?margin\s+required\s*[:=]?\s*(?:rs\.?|inr|₹)?\s*(-?[\d,]+(?:\.\d+)?)"
+                       r".*?margin\s+available\s*[:=]?\s*(?:rs\.?|inr|₹)?\s*(-?[\d,]+(?:\.\d+)?)", re.I | re.S)   # Kite's margin refusal
+MARGIN_FIT = 0.97                              # 💰 a margin-short retry asks for lots that fit 97 % of the margin available
+STOPPED = ("closed", "expired", "skipped", "paused")   # a card no retry goes out for
 TRIGGER_LTP_RE = re.compile(r"trigger price .* (higher|lower) than the last traded price \(([\d.]+)\)", re.I)   # Kite's SL refusal
 SYNC_FAST_S, SYNC_IDLE_S = 10, 30
 SYNC_WATCH_S = 5                               # the Syncer's tick while a Kite position is open (the target watch)
@@ -686,15 +691,19 @@ def entry_ltp(h: dict, client, now: datetime) -> Optional[float]:
     return bk.last_ltp(h)
 
 
-def _send_or_market(config, client, h: dict, ep: dict, now: datetime, by: str) -> dict:
+def _send_or_market(config, client, h: dict, ep: dict, now: datetime, by: str, notify: bool = True) -> dict:
     """_send_entry, with ONE retry: an SL / SL-M entry Kite refuses because the premium already trades past the trigger
     ("Trigger price for stoploss buy orders should be higher than the last traded price (670.30)", 30 Nov) is planned
     again at Kite's own last price: entry_plan then says MARKET (within the chase cap, tips.kite_chase_pct: sent now, its own row; the failed row
-    stays) or refuse (past the cap: that refusal is raised). Any other refusal is raised as it was. Returns the plan sent."""
+    stays) or refuse (past the cap: that refusal is raised). 💰 A margin refusal for 2+ lots (tips.kite_margin_reduce) is
+    sent once more with the lots that fit (_entry_margin_now). Any other refusal is raised as it was. Returns the plan sent."""
     try:
         _send_entry(config, client, h, ep, now, by)
         return ep
     except TipsError as exc:
+        ep_m = _entry_margin_now(config, client, h, ep, now, by, notify)
+        if ep_m is not None:
+            return ep_m
         if ep.get("order_type") not in ("SL", "SL-M"):
             raise
         k = kstate(h)
@@ -712,6 +721,221 @@ def _send_or_market(config, client, h: dict, ep: dict, now: datetime, by: str) -
         _log(k, now, f"Kite: SL trigger {pl.fmt(ep.get('trigger'))} refused (last {last}) · sent at market instead")
         _send_entry(config, client, h, ep2, now, by)
         return ep2
+
+
+# --- 💰 a margin-short entry / add retried once with fewer lots (tips.kite_margin_reduce) --------------------------------
+
+def margin_short(msg) -> Optional[tuple[float, float]]:
+    """Kite's "Insufficient funds. Margin required: 79309.00. Margin available: 73953.30. …" → (required, available);
+    commas, ₹ / Rs / INR and any case tolerated. None for any other text."""
+    m = MARGIN_RE.search(str(msg or ""))
+    if not m:
+        return None
+    try:
+        req, avail = float(m.group(1).replace(",", "")), float(m.group(2).replace(",", ""))
+    except ValueError:
+        return None
+    return (req, avail) if req > 0 else None
+
+
+def margin_lots(lots: int, req: float, avail: float) -> int:
+    """floor(available × 0.97 ÷ (required ÷ lots)): the lots the margin available fits (0 when none)."""
+    lots = int(lots or 0)
+    if lots < 1 or req <= 0 or avail <= 0:
+        return 0
+    return max(0, int(math.floor(avail * MARGIN_FIT / (req / lots) + 1e-9)))
+
+
+def margin_retry_lots(config, h: dict, leg: str, lots: int, msg) -> Optional[tuple[int, float]]:
+    """(the fewer lots, the margin available) when this refusal of an entry / add of `lots` is retried, else None: the
+    switch on, 2+ lots, Kite's insufficient-funds words, 1 ≤ the lots that fit < lots, and no retry yet on this leg
+    (a second margin refusal is final)."""
+    if not bool(getattr(config.tips, "kite_margin_reduce", True)) or leg not in ENTRY_LEGS or int(lots or 0) <= 1:
+        return None
+    if (kstate(h).get("margin_retry") or {}).get(leg):
+        return None
+    p = margin_short(msg)
+    if not p:
+        return None
+    n = margin_lots(int(lots), *p)
+    if not 1 <= n < int(lots):
+        return None
+    return n, p[1]
+
+
+def _retry_block(config, client, h: dict, leg: str, n: int, now: datetime) -> Optional[str]:
+    """Why the fewer-lots retry cannot go (None = it can): every guard of the leg again (an entry: all of them, the caps,
+    the window, the kill switch, the risk; an add: login / market / mode / kill / the loss cap, the position open and
+    whole), the card not skipped / paused / closed, the level not waiting for a correction, the time stop not passed."""
+    k = kstate(h)
+    if killed():
+        return "kill switch ON"
+    if mode(config) == "off":
+        return "Kite orders are off"
+    if h.get("status") in STOPPED:
+        return f"the hint is {h.get('status')}"
+    if entry_of(h).get("suspect") or (h.get("entry") or {}).get("suspect"):
+        return "the level waits for the channel's correction"
+    ts = (h.get("plan") or {}).get("time_stop")
+    if ts:
+        try:
+            if now.time() >= pl.hm(ts):
+                return f"time stop {ampm(ts)}"
+        except (ValueError, TypeError):
+            pass
+    if leg == "entry":
+        gs = guards(config, client, {**h, "kite": {**k, "state": "none"}}, n, now, "entry")
+    else:
+        if k["state"] != "entered" or int(k.get("qty_open") or 0) <= 0:
+            return "the position is not open"
+        if int(k.get("qty_open") or 0) < int(k.get("qty") or 0) or float(k.get("realised") or 0.0):
+            return "a part is already booked"
+        gs = [g for g in base_guards(config, client, now, h.get("exchange")) if g["key"] in ("login", "market", "mode", "kill", "loss")]
+    bad = next((g for g in gs if not g["ok"]), None)
+    return bad["text"] if bad else None
+
+
+def _reduced(h: dict, leg: str, frm: int, to: int, avail: float, now: datetime) -> str:
+    """Marks the leg's one retry (k["margin_retry"][leg] = {from, to, at, available}), logs it; the Telegram line
+    "⚡ Kite · #136 entry reduced 3 → 2 lots · margin ₹73,953 fits 2"."""
+    k = kstate(h)
+    mr = k.get("margin_retry") if isinstance(k.get("margin_retry"), dict) else {}
+    mr[leg] = {"from": int(frm), "to": int(to), "at": now.isoformat(timespec="seconds"), "available": float(avail)}
+    k["margin_retry"] = mr
+    text = f"{'entry' if leg == 'entry' else 'add'} reduced {frm} → {to} lots · margin {rupees(avail)} fits {to}"
+    _log(k, now, f"Kite: {text}")
+    return f"{pfx(h)}#{h['id']} {text}"
+
+
+def _not_reduced(h: dict, leg: str, why: str, now: datetime) -> None:
+    _log(kstate(h), now, f"Kite: margin short · the {'entry' if leg == 'entry' else 'add'} not reduced: {why}")
+
+
+def _push_reduced(config, h: dict, leg: str, msg: str, line: str, now: datetime, notify: bool) -> None:
+    """A refusal at placement: the REJECTED line, then the reduced one (the order book's refusal: the sync's lines)."""
+    if not notify:
+        return
+    hid = h["id"]
+    stamp = now.isoformat(timespec="seconds")
+    _push(config, f"tips|kite|{hid}|{leg}|rejected|{stamp}", f"{pfx(h, '⚠️')}#{hid} {LEG_NAMES[leg].lower()} REJECTED · {msg}")
+    _push(config, f"tips|kite|{hid}|{leg}|reduced|{stamp}", line)
+
+
+def _entry_margin_now(config, client, h: dict, ep: dict, now: datetime, by: str, notify: bool = True) -> Optional[dict]:
+    """The entry refused at placement for margin: sent once more with the lots that fit (the same order type and price).
+    The plan sent, or None (not a margin refusal / no retry: the caller raises as before). A refusal of the retry is raised."""
+    k = kstate(h)
+    msg = (k["legs"].get("entry") or {}).get("note") or ""
+    lot = int(h.get("lot_size") or 0) or 1
+    lots = int(k.get("qty") or 0) // lot
+    got = margin_retry_lots(config, h, "entry", lots, msg)
+    if not got:
+        return None
+    n, avail = got
+    why = _retry_block(config, client, h, "entry", n, now)
+    if why:
+        _not_reduced(h, "entry", why, now)
+        return None
+    line = _reduced(h, "entry", lots, n, avail, now)
+    _push_reduced(config, h, "entry", msg, line, now, notify)
+    k.update(lots=n, qty=n * lot)
+    _send_entry(config, client, h, ep, now, by)
+    return ep
+
+
+def _entry_margin_sync(config, client, h: dict, r: dict, prev: dict, now: datetime) -> Optional[str]:
+    """The entry REJECTED in the order book for margin: the same leg once more with the lots that fit (the same order
+    type and limit / trigger; a market entry at market, inside the chase cap). The line, or None."""
+    k = kstate(h)
+    if prev.get("state") != "armed":
+        return None
+    lot = int(h.get("lot_size") or 0) or 1
+    lots = int(r.get("qty") or 0) // lot
+    got = margin_retry_lots(config, h, "entry", lots, r.get("note"))
+    if not got:
+        return None
+    n, avail = got
+    why = _retry_block(config, client, h, "entry", n, now)
+    ot = r.get("order_type") or "MARKET"
+    if not why and ot != "LIMIT":                       # 🏃 the chase cap: a market / stop-entry level passed too far is not chased
+        why = entry_plan(h, entry_ltp(h, client, now), force_market=ot == "MARKET", chase=chase_max(config)).get("refuse")
+    if why:
+        _not_reduced(h, "entry", why, now)
+        return None
+    arm = prev.get("arm") if isinstance(prev.get("arm"), dict) else {}
+    kind = {"MARKET": "market", "LIMIT": "limit"}.get(ot, "slm")
+    ep = {**arm, "kind": arm.get("kind") or kind, "order_type": ot, "price": r.get("price"), "trigger": r.get("trigger"),
+          "text": arm.get("text") or _type_text(ot, r.get("price"), r.get("trigger"))}
+    line = _reduced(h, "entry", lots, n, avail, now)
+    k.update(lots=n, qty=n * lot, auto_rest=bool(prev.get("auto_rest")), reason=None)
+    try:
+        _send_entry(config, client, h, ep, now, r.get("by") if r.get("by") in ("click", "app", "auto") else (k.get("by") or "app"))
+    except TipsError as exc:
+        k.update(state="none", reason="entry rejected", auto_rest=False, arm=None)
+        return f"{line} · refused: {str(exc)[:80]}"
+    return f"{line} · {ep['text']}"
+
+
+def _add_retry_state(h: dict, r: dict, n: int, now: datetime) -> None:
+    """The add's card state after the fewer-lots order went: armed again for n lots (the average if it fills recomputed)."""
+    k = kstate(h)
+    lot = int(h.get("lot_size") or 0) or 1
+    ad = k.get("add") if isinstance(k.get("add"), dict) else {}
+    q0 = int(k.get("qty_open") or 0)
+    lvl = ad.get("level") if ad.get("level") is not None else r.get("price")
+    e0 = k.get("entry_px")
+    tot = q0 + n * lot
+    ad.update(state="armed", lots=n, qty=n * lot, row=r["id"], total_lots=tot // lot)
+    if lvl is not None and e0 is not None and tot:
+        ad["avg_if"] = round((float(e0) * q0 + float(lvl) * n * lot) / tot, 2)
+    k["add"] = ad
+
+
+def _add_margin_now(config, client, h: dict, lots: int, order_type: str, now: datetime, by: str, price: Optional[float],
+                    notify: bool = True) -> Optional[tuple[dict, int]]:
+    """The add refused at placement for margin: placed once more with the lots that fit. (row, lots) or None (the caller
+    raises / refuses as before). A refusal of the retry is raised."""
+    k = kstate(h)
+    msg = (k["legs"].get("add") or {}).get("note") or ""
+    got = margin_retry_lots(config, h, "add", lots, msg)
+    if not got:
+        return None
+    n, avail = got
+    why = _retry_block(config, client, h, "add", n, now)
+    if why:
+        _not_reduced(h, "add", why, now)
+        return None
+    line = _reduced(h, "add", lots, n, avail, now)
+    _push_reduced(config, h, "add", msg, line, now, notify)
+    lot = int(h.get("lot_size") or 0) or 1
+    r = _place(config, client, h, "add", entry_side(h), n * lot, order_type, now, by, price=price)
+    return r, n
+
+
+def _add_margin_sync(config, client, h: dict, r: dict, now: datetime) -> Optional[str]:
+    """The add REJECTED in the order book for margin: the same add once more with the lots that fit. The line, or None."""
+    k = kstate(h)
+    ad = k.get("add")
+    if not isinstance(ad, dict) or ad.get("row") != r.get("id"):
+        return None
+    lot = int(h.get("lot_size") or 0) or 1
+    lots = int(r.get("qty") or 0) // lot
+    got = margin_retry_lots(config, h, "add", lots, r.get("note"))
+    if not got:
+        return None
+    n, avail = got
+    why = _retry_block(config, client, h, "add", n, now)
+    if why:
+        _not_reduced(h, "add", why, now)
+        return None
+    line = _reduced(h, "add", lots, n, avail, now)
+    try:
+        r2 = _place(config, client, h, "add", r.get("side") or entry_side(h), n * lot, r.get("order_type") or "LIMIT", now,
+                    r.get("by") or "app", price=r.get("price"), trigger=r.get("trigger"))
+    except TipsError as exc:
+        return f"{line} · refused: {str(exc)[:80]}"
+    _add_retry_state(h, r2, n, now)
+    return line + (f" · {_type_text(r2['order_type'], r2.get('price'), r2.get('trigger'))}" if r2.get("order_type") else "")
 
 
 def place_entry(config, client, hid: int, lots: Optional[int] = None, by: str = "click", now: Optional[datetime] = None,
@@ -737,6 +961,8 @@ def place_entry(config, client, hid: int, lots: Optional[int] = None, by: str = 
         k["dry"] = is_dry(client)
         for leg in ("entry", "stop", "t1", "t2", "t3", "exit"):
             k["legs"].pop(leg, None)
+        if isinstance(k.get("margin_retry"), dict):     # 💰 a fresh entry: its own one margin retry
+            k["margin_retry"].pop("entry", None)
         k.update(lots=n, qty=qty, qty_open=0, entry_px=None, stop_px=premium_stop(h), auto_rest=bool(auto_rest), reason=None,
                  by=by, day=now.date().isoformat(), arm=None, entry_at=None, stop_moves=[], check=None, entry_by_activation=False,
                  idx=({**(h.get("stop") or {})["index"], "backstop": None} if (h.get("stop") or {}).get("index") else None))
@@ -758,9 +984,10 @@ def place_entry(config, client, hid: int, lots: Optional[int] = None, by: str = 
             text = f"Kite: entry armed {entry_side(h)} {qty} · {ep['text']} · the app watches {ep['index']} ({who})"
         else:
             try:
-                ep = _send_or_market(config, client, h, ep, now, by)
+                ep = _send_or_market(config, client, h, ep, now, by, notify)
             finally:
                 save_kite(h)
+            n, qty = int(k.get("lots") or n), int(k.get("qty") or qty)     # 💰 a margin retry: the lots that fit
             text = f"Kite: entry placed {entry_side(h)} {qty} {ep['text']} ({who})" + (" · resting on Kite" if ep["kind"] != "market" else "") + \
                 (f" · {ep['what']}" if ep.get("past") else "")
         if auto_rest:
@@ -811,7 +1038,7 @@ def _fire(config, client, h: dict, now: datetime, by: str, why: str, notify: boo
         disarm(config, client, h, now, ep["refuse"], notify=notify)
         raise TipsError(409, ep["refuse"])
     try:
-        ep = _send_or_market(config, client, h, ep, now, by)
+        ep = _send_or_market(config, client, h, ep, now, by, notify)
     except TipsError:
         k.update(state="none", reason="entry refused", arm=None)
         save_kite(h)
@@ -1398,7 +1625,18 @@ def _arm_add(config, client, h: dict, now: datetime, by: str, notify: bool = Tru
     if bad:
         k["add_why"] = bad
         raise TipsError(409, f"add not armed: {bad}")
-    r = _place(config, client, h, "add", entry_side(h), nums["qty"], "LIMIT", now, "dry" if is_dry(client) else by, price=nums["level"])
+    try:
+        r = _place(config, client, h, "add", entry_side(h), nums["qty"], "LIMIT", now, "dry" if is_dry(client) else by, price=nums["level"])
+    except TipsError:
+        got = _add_margin_now(config, client, h, n, "LIMIT", now, "dry" if is_dry(client) else by, nums["level"], notify)
+        if not got:
+            raise
+        r, n = got                                      # 💰 the lots that fit: the numbers again
+        lot = int(h.get("lot_size") or 0) or 1
+        q0 = int(k.get("qty_open") or 0)
+        tot = q0 + n * lot
+        nums.update(lots=n, qty=n * lot, total_qty=tot, total_lots=tot // lot,
+                    avg=round((float(k.get("entry_px") or nums["level"]) * q0 + float(nums["level"]) * n * lot) / tot, 2))
     k["add"] = {"state": "armed", "lots": n, "qty": nums["qty"], "level": nums["level"], "at": now.isoformat(timespec="seconds"), "by": by,
                 "row": r["id"], "avg_if": nums["avg"], "total_lots": nums["total_lots"]}
     k.pop("add_why", None)
@@ -1581,7 +1819,15 @@ def match_size(config, client, h: dict, lots_missing: int, posted: datetime, by:
         try:
             r = _place(config, cl, h, "add", entry_side(h), n * lot, "MARKET", posted, "dry" if is_dry(cl) else "auto")   # the order row's by: the CHECK allows click / app / auto / dry / test
         except TipsError as exc:
-            return no(str(exc)[:120])
+            try:
+                got = _add_margin_now(config, cl, h, n, "MARKET", posted, "dry" if is_dry(cl) else "auto", None)
+            except TipsError as exc2:
+                return no(str(exc2)[:120])
+            if not got:
+                return no(str(exc)[:120])
+            r, n = got                                  # 💰 the lots that fit
+            tot = q0 + n * lot
+            avg = (float(fill) * q0 + float(ltp) * n * lot) / tot
         k["add"] = {"state": "armed", "kind": "match", "lots": n, "qty": n * lot, "level": float(ltp), "at": posted.isoformat(timespec="seconds"),
                     "by": by, "row": r["id"], "avg_if": round(avg, 2), "total_lots": tot // lot}
         text = f"size matched: +{n} lot{'s' if n != 1 else ''} at {pl.fmt(ltp)}{ch}"
@@ -1815,6 +2061,7 @@ def _apply(config, client, h: dict, rs: list[dict], now: datetime) -> list[str]:
             k["legs"][leg] = lg
         lg.update(status=r["status"], filled_px=r.get("filled_px"), filled_qty=r.get("filled_qty"), note=r.get("note"))
         if r["status"] == "rejected":
+            prev = {"state": k["state"], "arm": k.get("arm"), "auto_rest": k.get("auto_rest")}
             if leg == "entry":
                 k.update(state="none", reason="entry rejected", auto_rest=False, arm=None)
             if leg == "add" and isinstance(k.get("add"), dict):
@@ -1825,6 +2072,10 @@ def _apply(config, client, h: dict, rs: list[dict], now: datetime) -> list[str]:
                 continue
             _log(k, now, f"Kite: {LEG_NAMES[leg].lower()} REJECTED · {msg}")
             lines.append(f"{pfx(h, '⚠️')}#{hid} {LEG_NAMES[leg].lower()} REJECTED · {msg}")
+            if leg in ENTRY_LEGS:                       # 💰 a margin refusal for 2+ lots: once more with the lots that fit
+                rl = (_entry_margin_sync(config, client, h, r, prev, now) if leg == "entry" else _add_margin_sync(config, client, h, r, now))
+                if rl:
+                    lines.append(rl)
             continue
         if r["status"] == "cancelled":
             if leg == "entry" and k["state"] == "armed":
