@@ -565,6 +565,8 @@ class TipsConfig:
                                            # floor(open lots ÷ 2) | one = one lot; the rest rides to T3 with the stop at T1
     kite_auto_needs_target: bool = False   # auto arms only once the channel's targets are in (off: entry + stop is enough; a manual take never needs one)
     kite_follow_adds: bool = False         # follow the channel's "add 2 lots near 660": ONE extra LIMIT after the fill (opt-in)
+    kite_margin_reduce: bool = True        # 💰 reduce lots when margin is short: an entry / add of 2+ lots Kite rejects for
+                                           # insufficient funds goes ONCE more with the lots that fit 97 % of the margin available
     kite_level_check: bool = True          # 🔎 a premium level under ¼ or over 4× the live premium (or under ¼ of the channel's
                                            # SL / first target) waits for the channel's correction: nothing arms, no "entry reached"
     kite_match_size: bool = False          # 📏 opt-in: the channel's size posted right after the fill ("2 lots") bought at MARKET

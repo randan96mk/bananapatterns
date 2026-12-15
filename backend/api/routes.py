@@ -2978,7 +2978,7 @@ def strategies_guide():
                                        "levels_sessions", "levels_vwap", "levels_profile", "levels_pivots", "pivot_type", "score_after_min")},
         "tips": {k: tips[k] for k in ("enabled", "kite_mode", "kite_product", "lots", "kite_size_mode", "kite_max_lots", "kite_risk_per_trade",
                                        "kite_max_entries_day", "kite_loss_cap", "kite_entry_from", "kite_entry_until", "kite_auto_max_open",
-                                       "kite_default_stop", "kite_level_check", "kite_chase_pct", "intraday_time_stop", "partial_at_t1",
+                                       "kite_default_stop", "kite_level_check", "kite_margin_reduce", "kite_chase_pct", "intraday_time_stop", "partial_at_t1",
                                        "trail_to_cost_after_t1", "auto_follow_channel_exit", "kite_auto_book_part", "kite_t2_part",
                                        "kite_follow_style", "quote_stream")},
         "legacy": {"scalper_on": bool(c.crypto.scalper), "signals": int(legacy_n), "session_min": c.crypto.scalp_session_min, "rr": c.crypto.scalp_rr,

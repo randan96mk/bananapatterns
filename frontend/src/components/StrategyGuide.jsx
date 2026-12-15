@@ -149,6 +149,8 @@ const BLOCKS = [
       ['Entry', [`levels: "above X" rests as a stop-entry, "at X" / a zone as a limit, an index level is watched by the app and bought on the cross`,
         `entries only ${win(c.kite_entry_from, c.kite_entry_until)} · a level passed by more than ${c.kite_chase_pct} % is not chased`,
         c.kite_level_check ? 'level fix: a premium level under ¼ or over 4× the live premium waits for the channel\'s correction' : 'level check off',
+        c.kite_margin_reduce ? 'margin short (Kite: insufficient funds) on 2+ lots: the entry / add goes once more with the lots that fit (97 % of the margin available) · on'
+          : 'margin short: a rejected entry / add stays rejected (reduce lots off)',
         `auto: ${c.kite_auto_max_open} Kite hint${c.kite_auto_max_open === 1 ? '' : 's'} open at once · never averaged`]],
       ['Size', `${c.kite_size_mode} mode · ${c.lots} lot default · ${c.kite_max_lots} lots max · loss at the stop ≤ ${inr(c.kite_risk_per_trade)} per trade`],
       ['Exits', [`stop: the channel's SL (only the stop rests on Kite)${c.kite_default_stop ? ` · none posted → a provisional ${c.kite_default_stop} % stop` : ''}`,
