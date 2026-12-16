@@ -161,6 +161,22 @@ class Client:
                                                          "stop_price": px_str(stop_price), "stop_trigger_method": TRIGGER,
                                                          "reduce_only": True})
 
+    def stop_entry(self, product_id: int, size: int, side: str, stop_price: float, bracket_sl: Optional[float] = None) -> dict:
+        """🥇 Gold breakout: a resting stop-market ENTRY (not reduce-only) that triggers on the mark at stop_price, with an
+        optional bracket stop attached (market, mark-triggered). NOTE: not verified against Delta's live API for XAUTUSD."""
+        b = {"product_id": int(product_id), "size": int(size), "side": side, "order_type": "market_order",
+             "stop_order_type": "stop_loss_order", "stop_price": px_str(stop_price), "stop_trigger_method": TRIGGER}
+        if bracket_sl is not None:
+            b["bracket_stop_loss_price"] = px_str(bracket_sl)
+            b["bracket_stop_trigger_method"] = TRIGGER
+        return self.request("POST", "/v2/orders", body=b)
+
+    def limit_reduce(self, product_id: int, size: int, side: str, price: float) -> dict:
+        """🥇 A resting reduce-only limit (good till cancelled): the Gold breakout's Unit A take-profit."""
+        return self.request("POST", "/v2/orders", body={"product_id": int(product_id), "size": int(size), "side": side,
+                                                         "order_type": "limit_order", "limit_price": px_str(price),
+                                                         "time_in_force": "gtc", "reduce_only": True})
+
     def edit_bracket(self, oid, product_id: int, sl: Optional[float], tp: Optional[float]) -> dict:
         b: dict = {"id": oid, "product_id": int(product_id), "bracket_stop_trigger_method": TRIGGER}
         if sl is not None:

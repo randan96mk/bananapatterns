@@ -122,6 +122,57 @@ const BLOCKS = [
     },
   },
   {
+    id: 'guide-goldbrk', key: 'goldbrk', chip: 'Gold breakout', title: '🥇 Gold morning range breakout', meta: 'Delta India · XAUT/USD perp · intraday',
+    code: 'backend/crypto/goldbrk.py', tab: 'the Gold breakout tab',
+    tags: (x) => [<T key="m">{deltaMode(x)}</T>, x?.switches?.enabled ? <T key="e" c="g">enabled</T> : <T key="e" c="r">off</T>,
+      x?.switches?.kill ? <T key="k" c="r">kill on</T> : null],
+    rows: (x) => {
+      const r = x?.rules;
+      if (!r) return [];
+      const a = x.split?.a ?? Math.floor(r.size / 2), b = x.split?.b ?? r.size - a;
+      return [
+        ['In one line', `Mark the ${win(r.box_start, r.box_end)} IST range on XAUT, trade the first 30-minute close outside it, one trade a day in two units: A to a ${n(r.target_r, 1)}R target, B trailed.`],
+        ['Trades', `${n(r.size)} contracts (${n(r.size * (x.contract || 0.001), 3)} XAUT) · A ${a} (target) · B ${b} (trail)${a ? '' : ' · A skipped (size 1)'} · one trade a day · capital ${usd(r.capital_usd)}`],
+        ['When it looks', `box = the high / low of the ${win(r.box_start, r.box_end)} 30m candle(s) · signals only on the ${win(r.sig_first, r.sig_last)} closes · days on: ${daysOn(r.days)}`],
+        ['The plan', [
+          'a close above the box → LONG: trigger = that candle\'s high, structural stop = its low (a close below → SHORT, mirrored)',
+          `entry level = trigger ± ${n(r.buffer_atr, 2)} × ATR(${r.atr_len}, 30m, Wilder) at that close`,
+          'the same side again keeps the plan · the opposite side while unfilled flips it (a fresh validity)',
+          `valid ${r.valid_candles} candle${r.valid_candles === 1 ? '' : 's'} (${n(r.valid_candles * 30)} min) · unfilled by then → no trade today`]],
+        ['Risk', `R = |fill − structural stop|, capped at ${n(r.r_cap, 1)} points · the shared stop starts at fill ∓ R`],
+        ['Exit — first hit', [`Unit A: take-profit at ${n(r.target_r, 1)}R`, `break-even: at +${n(r.be_r, 1)}R the stop moves to the fill`,
+          `trail: from +${n(r.trail_r, 1)}R the stop follows the best price ∓ ${n(r.trail_atr, 1)} × the current ATR (only tighter, never under break-even)`,
+          'the stop is shared: after A exits it covers B only', `time: ${ampm(r.time_exit)} IST the next day`, 'kill switch / Exit now (both units)']],
+        ['Prices & costs', `Paper: market fills (ask in for a long, bid out), checked on the mark every 2 s · fees ${x.fee?.pct} % of notional + ${x.fee?.gst_pct} % GST per fill${x.fee?.verified ? '' : ' (unverified for XAUT)'} · USD → ₹ ${r.usd_inr}`],
+        ['Real', `${x.switches?.real ? 'On' : 'Off'} · needs the Delta keys in .env (${x.keys_ready ? 'set' : 'not set'}) + confirm · the plan rests a stop entry with a bracket stop on Delta; A's take-profit as a reduce-only limit; every stop move edits it on Delta · if Delta refuses: attach → standalone stop → the app watches and alerts`],
+        ['Where to look', 'Strategies → ₿ BTC patterns → Gold breakout (day chart, plan, units, trades CSV) · Telegram: plan, entry, stop moves, exits'],
+      ];
+    },
+  },
+  {
+    id: 'guide-dailysell', key: 'dailysell', chip: 'BTC Daily seller', title: '₿ BTC Daily option seller', meta: 'Delta India · BTC options · same day',
+    code: 'backend/crypto/dailysell.py', tab: 'the Daily seller tab',
+    tags: (x) => [<T key="m">{deltaMode(x)}</T>, x?.switches?.enabled ? <T key="e" c="g">enabled</T> : <T key="e" c="r">off</T>,
+      x?.switches?.kill ? <T key="k" c="r">kill on</T> : null],
+    rows: (x) => {
+      const r = x?.rules;
+      if (!r) return [];
+      return [
+        ['In one line', `Each afternoon, sell one BTC option expiring today (5:30 PM): a put when BTC is above its ${r.ema_tf} EMA ${r.ema_len}, a call when below.`],
+        ['Trades', `Sells only · ${contracts(r.size)} · one leg a day, no re-entry · capital ${usd(r.capital_usd)}`],
+        ['When it looks', `${win(r.win_start, r.win_end)} IST, every minute · days on: ${daysOn(r.days)}`],
+        ['Entry — all true', [`BTC above EMA ${r.ema_len} on the last closed ${r.ema_tf} candle → sell a PUT · below → a CALL · exactly equal → no trade`,
+          'no leg open · no trade yet today · day switch on · kill switch off']],
+        ['What it sells', `The nearest live expiry (today 5:30 PM), the strike with |delta| nearest ${n(r.target_delta, 2)} but not above it · sold at the bid`],
+        ['Exit — first hit', [`stop: option reaches ${n(r.stop_mult, 2)}× its sell price`, `target: option premium at or below ${usd(r.target_usd)} (per 1 BTC, not × size)`,
+          `time: ${ampm(r.time_exit)} IST`, r.loss_cap_usd > 0 ? `day loss cap ${usd(r.loss_cap_usd)} (after fees)` : 'day loss cap off', 'kill switch / Exit now']],
+        ['Prices & costs', `Paper: sell at bid, buy back at ask (mark when no ask), checked on mark every 5 s · ${fees(x.fee)} · USD → ₹ ${r.usd_inr}`],
+        ['Real', `${x.switches?.real ? 'On' : 'Off'} · needs the Delta keys in .env (${x.keys_ready ? 'set' : 'not set'}) + confirm · stop + target rest on Delta from entry (bracket, else standalone stop orders) · if Delta refuses, the app watches and alerts · SL editable with "Update on Delta"`],
+        ['Where to look', 'Strategies → ₿ BTC patterns → Daily seller · Telegram: entry, exit, no-trade reason'],
+      ];
+    },
+  },
+  {
     id: 'guide-sweeps', key: 'sweeps', chip: 'BTC levels & sweeps', title: '₿ BTC levels & sweeps', meta: 'no orders',
     code: 'backend/crypto/signals.py · trigger.py · levels.py', tab: 'the levels & sweeps tab',
     tags: (c) => [<T key="a" c="g">alerts only</T>, c?.enabled ? <T key="e" c="g">feed on</T> : <T key="e" c="r">feed off</T>,

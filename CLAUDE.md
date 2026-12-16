@@ -19,7 +19,7 @@ add/update it in the same PR as any strategy change. The block is written from t
 (`GET /api/strategies/guide` in `backend/api/routes.py`). `tests/test_strategy_guide.py` fails without it
 (add a new strategy to its `STRATEGIES` registry too).
 
-Current keys: `breakout`, `options`, `pebuy`, `strangle`, `sweeps`, `tips`, `legacy`.
+Current keys: `breakout`, `options`, `pebuy`, `strangle`, `goldbrk`, `dailysell`, `sweeps`, `tips`, `legacy`.
 
 ## Checks
 - `ruff check --select F,E9 backend tests`

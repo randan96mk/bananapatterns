@@ -8,6 +8,8 @@ import { Head, Chip, Panel, FixedTable, Cards, Card, Seg, Switch, Tag, AiTag } f
 import ScalperLegacy from './ScalperLegacy';
 import PeBuyerPage from './PeBuyerPage';
 import StrangleSellerPage from './StrangleSellerPage';
+import GoldBreakoutPage from './GoldBreakoutPage';
+import DailySellerPage from './DailySellerPage';
 
 // ₿ BTC pivot patterns · ALERTS ONLY (nothing here places, sizes or books an order). Delta Exchange candles (public,
 // no key), the previous day's pivot levels, 16 candle patterns at S1–S3 / R1–R3, a Telegram line with a chart
@@ -825,12 +827,14 @@ function SweepPage({ tabs }) {
   </div>;
 }
 
-// The BTC page: four sub-tabs. "levels & sweeps" (the pivot / sweep page above, unchanged), "PE buyer" (default: one ITM
-// put a day, PeBuyerPage.jsx), "Strangle seller" (a call + a put sold each night, StrangleSellerPage.jsx) and "legacy 1m" (the
-// v1 1-minute scalper's records, read-only). #/strategies/crypto/sweeps · …/pebuy · …/strangle · …/legacy (an old …/scalper
-// link opens the default); a detection id in the hash (the alert's chart button) opens the sweeps.
+// The BTC page: six sub-tabs. "levels & sweeps" (the pivot / sweep page above, unchanged), "PE buyer" (default: one ITM
+// put a day, PeBuyerPage.jsx), "Strangle seller" (a call + a put sold each night, StrangleSellerPage.jsx), "Gold breakout"
+// (XAUT perp morning range breakout, GoldBreakoutPage.jsx), "Daily seller" (one BTC option sold each afternoon by the 1h
+// trend, DailySellerPage.jsx) and "legacy 1m" (the v1 1-minute scalper's records, read-only). #/strategies/crypto/sweeps ·
+// …/pebuy · …/strangle · …/goldbrk · …/dailysell · …/legacy (an old …/scalper link opens the default); a detection id in the
+// hash (the alert's chart button) opens the sweeps.
 const SUBS = [['sweeps', 'levels & sweeps', 'old view'], ['pebuy', 'PE buyer', 'one put a day'], ['strangle', 'Strangle seller', 'call + put nightly'],
-  ['legacy', 'legacy 1m', 'read-only']];
+  ['goldbrk', 'Gold breakout', 'XAUT 2 units'], ['dailysell', 'Daily seller', 'one option a day'], ['legacy', 'legacy 1m', 'read-only']];
 const subFromHash = () => {
   const p = window.location.hash.replace(/^#\/?/, '').split('/');
   if (p[1] !== 'crypto') return null;
@@ -851,5 +855,6 @@ export default function CryptoPage() {
   const tabs = <div className="subtabs scx-tabs" role="tablist">{SUBS.map(([k, l, m]) => <button key={k} type="button" role="tab" aria-selected={sub === k}
     className={sub === k ? 'on' : ''} onClick={() => pick(k)}>{l}{m && <span className="m">{m}</span>}</button>)}</div>;
   return sub === 'sweeps' ? <SweepPage tabs={tabs} /> : sub === 'legacy' ? <ScalperLegacy tabs={tabs} />
-    : sub === 'strangle' ? <StrangleSellerPage tabs={tabs} /> : <PeBuyerPage tabs={tabs} />;
+    : sub === 'strangle' ? <StrangleSellerPage tabs={tabs} /> : sub === 'goldbrk' ? <GoldBreakoutPage tabs={tabs} />
+      : sub === 'dailysell' ? <DailySellerPage tabs={tabs} /> : <PeBuyerPage tabs={tabs} />;
 }
