@@ -232,6 +232,8 @@ export const scalpExportUrl = ({ session, days } = {}) => `/api/crypto/scalp/exp
 export const scalpCandles = (n = 180, id) => req('GET', `/api/crypto/scalp/candles?n=${encodeURIComponent(n)}${id != null ? `&id=${encodeURIComponent(id)}` : ''}`);
 export const scalpSettings = (values) => req('PUT', '/api/crypto/scalp/settings', values);
 export const scalpFlat = () => req('POST', '/api/crypto/scalp/flat');
+// 🏠 Home · ₿ Delta · REAL · running: the four Delta strategies' REAL open positions (read-only) · stream topic "crypto_real_open"
+export const getCryptoRealOpen = () => req('GET', '/api/crypto/real_open');
 // ₿ PE buyer: one ITM BTC put a day (paper by default) · stream topic "crypto_pebuy" carries the state payload
 export const getPeBuy = () => req('GET', '/api/crypto/pebuy/state');
 export const peBuyRules = (body) => req('PUT', '/api/crypto/pebuy/rules', body);   // {values} or {reset: true}
