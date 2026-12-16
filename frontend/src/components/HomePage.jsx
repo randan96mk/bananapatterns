@@ -14,6 +14,7 @@ import PhonePositions from './PhonePositions';
 import AiDot from './AiDot';
 import AiSuggestions from './AiSuggestions';
 import { useHomeTips, TipsKiteCards, TipsKiteBlock } from './HomeTips';
+import HomeDelta from './HomeDelta';
 import { useAiViews, viewOf, AiView, aiChanged } from './AiView';
 import { Card, Cards, Bar, Panel, FixedTable, Seg, Tag, AiTag, Chip } from './ui2';
 
@@ -309,6 +310,7 @@ export default function HomePage({ onGo, onStock }) {
         fact={tipsLead ? tipsLead.title || [tipsLead.side, tipsLead.symbol, tipsLead.strike, tipsLead.opt_type].filter((x) => x != null && x !== '').join(' ') : ''}
         title="Research › Tips · a channel's calls, decoded and scored · never linked to any strategy" onClick={() => onGo('tips')} />}
       {ht && <TipsKiteCards d={ht} onGo={onGo} />}</Cards>}
+    <HomeDelta />
     <OvernightPanel />
     {!S.error && <div className={`hstats ${phone ? 'phone' : ''}`}>
       <div><span className="l">Win streak</span><b className={S.win_streak ? 'up' : ''}>{S.win_streak || 0} day{S.win_streak === 1 ? '' : 's'}</b></div>

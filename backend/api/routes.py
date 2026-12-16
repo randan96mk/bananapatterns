@@ -2762,6 +2762,20 @@ def crypto_scalp_flat():
     return {**r, "scalp": crypto_scalp_view()}
 
 
+# --- 🏠 Home · ₿ Delta · REAL · running: the four Delta strategies' REAL open positions in one list (read-only) ---------------
+
+def crypto_real_open_view():
+    from backend.crypto import real_open as ro
+    return ro.real_open()
+
+
+@router.get("/crypto/real_open")
+def crypto_real_open():
+    """🏠 The REAL open positions of the PE buyer, Strangle seller, Gold breakout and Daily seller: {count, strategies, pnl_usd,
+    pnl_inr, rows} (paper never included; the stored marks only, no Delta call; also the stream topic "crypto_real_open")."""
+    return crypto_real_open_view()
+
+
 # --- ₿ PE buyer: one ITM BTC put a day (paper by default; real only with the .env keys + the Real switch) -----------------
 
 def _pebuy():
@@ -3203,6 +3217,7 @@ def _stream_topics() -> dict:
         "crypto_pebuy": (crypto_pebuy_view, lambda d: 5 if (d or {}).get("positions") or ((d or {}).get("switches") or {}).get("enabled") else 30),
         "crypto_strangle": (crypto_strangle_view, lambda d: 5 if (d or {}).get("legs") or ((d or {}).get("switches") or {}).get("enabled") else 30),
         "crypto_goldbrk": (crypto_goldbrk_view, lambda d: 2 if (d or {}).get("position") else 5 if ((d or {}).get("switches") or {}).get("enabled") else 30),
+        "crypto_real_open": (crypto_real_open_view, lambda d: 5 if (d or {}).get("count") else 30),
         "crypto_dailysell": (crypto_dailysell_view, lambda d: 5 if (d or {}).get("legs") or ((d or {}).get("switches") or {}).get("enabled") else 30),
         "crypto_scalp": (crypto_scalp_view, lambda d: 2 if (d or {}).get("live") or ((d or {}).get("health") or {}).get("state") == "running" else 30),
         "ai": (ai_summary, lambda d: 5 if ((d or {}).get("models") or {}).get("pull", {}).get("running") or ((d or {}).get("queue") or {}).get("job") else 60),
