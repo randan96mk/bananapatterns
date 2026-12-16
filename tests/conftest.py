@@ -35,6 +35,8 @@ def tmp_db(tmp_path, monkeypatch):
     from backend.database.models import init_db
     from backend.market import reads as _rd
     _rd.invalidate()                                                             # ⏱ the scorecard / index-facts cache never crosses a test
+    from backend.kite_api import client as _kc
+    _kc.clear_session_dead(persist=False)                                        # 🔑 a dead Kite session never crosses a test
     init_db()
     return db
 

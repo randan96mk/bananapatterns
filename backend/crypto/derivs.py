@@ -16,6 +16,7 @@ from datetime import datetime
 from typing import Optional
 
 from backend.config import IST
+from backend.crypto.delta_health import clean_error
 from backend.database.models import get_db
 from backend.logging_config.logger import setup_logger
 from backend.timefmt import ampm
@@ -62,7 +63,7 @@ def poll(client, symbol: str, t: int) -> Optional[dict]:
         store(symbol, t, tick)
         return {"t": int(t), **tick}
     except Exception as exc:
-        logger.warning("₿ Delta ticker poll failed (skipped): %s", f"{type(exc).__name__}: {str(exc)[:160]}")
+        logger.warning("₿ Delta ticker poll failed (skipped): %s", f"{type(exc).__name__}: {clean_error(str(exc))[:160]}")
         return None
 
 

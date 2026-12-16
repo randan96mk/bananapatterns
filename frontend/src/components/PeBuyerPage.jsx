@@ -259,7 +259,9 @@ export default function PeBuyerPage({ tabs }) {
         <div className="pe-r"><Switch on={!!sw.telegram} disabled={busy || !d} onChange={(x) => setSw('telegram', x)} /><b>Telegram</b><span className="k">entry · exit · no-trade reason</span></div>
         <div className="pe-r"><Switch red on={!!sw.kill} disabled={busy || !d} onChange={(x) => setSw('kill', x)} /><b>Kill switch</b><span className="k">closes the put · no new entries</span>
           <button type="button" className="btn danger small" disabled={busy || !d} onClick={kill}>Kill</button></div>
-        {d?.health?.last_error && <div className="rnote">last error: {d.health.last_error}</div>}
+        {d?.health?.line && <div className="rnote" style={{ overflowWrap: 'anywhere' }}>
+          <span className={d.health.line.tone === 'red' ? 'down' : ''}>{d.health.line.text}</span>
+          {d.health.line.detail ? <small> · last error: {d.health.line.detail}</small> : null}</div>}
       </div>
       <div className="rpanel pe-p">
         <div className="ph"><b>Today's check</b><span className="r">{chk.date_label || ''} · window {winTxt}</span></div>

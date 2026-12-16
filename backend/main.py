@@ -20,7 +20,7 @@ from backend.api.routes import AppState, router, set_state  # noqa: E402
 from backend.config import AppConfig, load_config  # noqa: E402
 from backend.database.models import get_db, init_db  # noqa: E402
 from backend.kite_api import auth  # noqa: E402
-from backend.kite_api.client import KiteClient  # noqa: E402
+from backend.kite_api.client import KiteClient, restore_session_dead  # noqa: E402
 from backend.logging_config.logger import setup_logger  # noqa: E402
 
 logger = setup_logger("app")
@@ -44,6 +44,8 @@ def build_state() -> AppState:
     else:
         client.clear_access_token()
         logger.info("No valid Kite token: log in via the dashboard")
+    if restore_session_dead(client.config.access_token):    # the same rejected token: stay paused until a login
+        logger.info("Kite session still ended (token rejected) · Kite calls paused until the next login")
     return state
 
 

@@ -20,7 +20,7 @@ from typing import Optional
 from backend.config import IST, IngestConfig
 from backend.database.models import (candle_stats, delete_candles, get_candles, get_db, start_run,
                                      update_ingest_status, update_run, upsert_candles, now_ist)
-from backend.ingest.universe import resolve_universe
+from backend.ingest.universe import refresh_instruments, resolve_universe
 from backend.kite_api.client import KiteAuthError, KiteError, KitePermissionError
 from backend.logging_config.logger import setup_logger
 
@@ -104,6 +104,50 @@ def sync_symbol(client, cfg: IngestConfig, token: int, symbol: str, end: date,
     return {"outcome": "incremental" if new else "uptodate", "added": len(new), "bars": bars}
 
 
+def _stale_code(exc: Exception) -> bool:
+    """Kite's InputException "invalid token": the instrument code we hold is stale (not a login problem)."""
+    text = str(exc).lower()
+    cause = getattr(exc, "__cause__", None)
+    return "invalid token" in text and ("inputexception" in text or type(cause).__name__ == "InputException")
+
+
+class _NotListed(Exception):
+    """The symbol is no longer in Kite's instrument list."""
+
+
+def _current_code(client, cfg: IngestConfig, symbol: str, ctx: dict) -> Optional[int]:
+    """The symbol's instrument code after one instrument-list refresh per sync run (None: the refresh failed)."""
+    if "codes" not in ctx:
+        ctx["codes"] = None
+        try:
+            refresh_instruments(client)
+            r = resolve_universe(cfg)
+            ctx["codes"] = {i["symbol"]: i["instrument_token"] for i in r["indices"] + r["stocks"]}
+        except (KiteAuthError, KitePermissionError):
+            raise
+        except Exception as exc:
+            logger.warning("Instrument list refresh failed: %s", exc)
+    if ctx["codes"] is None:
+        return None
+    if symbol not in ctx["codes"]:
+        raise _NotListed(f"{symbol}: not in Kite's instrument list any more (renamed or delisted?)")
+    return int(ctx["codes"][symbol])
+
+
+def _retry_new_code(client, cfg: IngestConfig, token: int, symbol: str, end: date, force_full: bool,
+                    ctx: dict) -> Optional[tuple[int, dict]]:
+    """A stale instrument code: refresh the list (once per run), re-resolve the symbol and retry it once under its
+    current code. Candles are stored by code: a new code syncs under the new code and the old rows stay (never
+    deleted; a re-key could mix two instruments' histories)."""
+    new = _current_code(client, cfg, symbol, ctx)
+    if new is None:
+        return None
+    if new != token:
+        logger.info("%s: Kite instrument code changed %s → %s; syncing under the new code (old rows kept)",
+                    symbol, token, new)
+    return new, sync_symbol(client, cfg, new, symbol, end, force_full=force_full)
+
+
 @dataclass
 class JobState:
     """Progress of the current/last sync run, shared with the API thread."""
@@ -152,6 +196,7 @@ def run_sync(client, cfg: IngestConfig, state: JobState, force_full: bool = Fals
     logger.info("Run %d (%s): %d instruments, end date %s", run_id, kind, len(targets), end)
 
     status, message = "ok", ""
+    ctx: dict = {}                                     # one instrument-list refresh per run (stale codes)
     try:
         for token, symbol in targets:
             if state.cancel:
@@ -160,7 +205,17 @@ def run_sync(client, cfg: IngestConfig, state: JobState, force_full: bool = Fals
             with state.lock:
                 state.current = symbol
             try:
-                res = sync_symbol(client, cfg, token, symbol, end, force_full=force_full)
+                try:
+                    res = sync_symbol(client, cfg, token, symbol, end, force_full=force_full)
+                except (KiteAuthError, KitePermissionError):
+                    raise
+                except Exception as exc:
+                    if not _stale_code(exc):
+                        raise
+                    retried = _retry_new_code(client, cfg, token, symbol, end, force_full, ctx)
+                    if retried is None:
+                        raise
+                    token, res = retried
                 with state.lock:
                     state.outcomes[res["outcome"]] = state.outcomes.get(res["outcome"], 0) + 1
                     if res["outcome"] == "refetched":
@@ -170,7 +225,10 @@ def run_sync(client, cfg: IngestConfig, state: JobState, force_full: bool = Fals
             except (KiteAuthError, KitePermissionError):
                 raise
             except Exception as exc:  # per-symbol failure: record loudly, continue
-                logger.error("%s: sync failed: %s", symbol, exc)
+                if isinstance(exc, _NotListed):
+                    logger.warning("%s", exc)
+                else:
+                    logger.error("%s: sync failed: %s", symbol, exc)
                 with get_db() as conn:
                     update_ingest_status(conn, token, symbol, error=str(exc)[:500])
                 with state.lock:

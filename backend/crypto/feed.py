@@ -19,6 +19,7 @@ from datetime import datetime, timedelta
 from typing import Callable, Optional
 
 from backend.config import IST
+from backend.crypto.delta_health import db_locked, http_error_text
 from backend.crypto.pivots import TF_SECONDS
 from backend.database.models import get_db, get_setting, set_setting
 from backend.logging_config.logger import setup_logger
@@ -60,7 +61,7 @@ class DeltaClient:
         import httpx
         r = httpx.get(url, params=params, timeout=timeout)
         if r.status_code != 200:
-            raise FeedError(f"HTTP {r.status_code}: {r.text[:120]}")
+            raise FeedError(http_error_text(r.status_code, r.text))   # "HTTP 503 · Service Temporarily Unavailable"
         return r.json()
 
     def get(self, url: str, params: dict, timeout: Optional[float] = None) -> dict:
@@ -255,8 +256,11 @@ class CryptoService:
             try:
                 self.tick()
             except Exception as exc:
-                self._error(exc)
-                logger.exception("₿ crypto tick failed")
+                if db_locked(exc):                      # the weekly archive holds the database: retry next pass
+                    logger.debug("₿ crypto tick: database busy (%s); retrying next pass", exc)
+                else:
+                    self._error(exc)
+                    logger.exception("₿ crypto tick failed")
             self._wake.wait(self.sleep_s())
             self._wake.clear()
 

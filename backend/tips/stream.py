@@ -181,6 +181,8 @@ class Stream:
         tv = getattr(self.state, "token_valid", None)
         if callable(tv) and not tv():
             return False, "Kite login expired"
+        if getattr(cl, "session_dead", False) is True:                 # Kite rejected the token: wait for the next login
+            return False, "Kite session ended"
         exchs = {h.get("exchange") for h in tr.tracked_hints() if h.get("exchange")} or {"NFO"}
         if not any(tr.session_open(x, now) for x in exchs):          # the sessions of the hints it would carry
             return False, "market closed"

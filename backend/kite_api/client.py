@@ -1,7 +1,9 @@
 """Kite Connect wrapper for market data.
 
 Nothing here swallows errors:
-  - TokenException      -> KiteAuthError (fatal: log in again; never retried)
+  - TokenException      -> KiteAuthError (fatal: log in again; never retried). The first one marks the session dead
+                           (one warning); every later call fails fast with KiteAuthError, no network call, until a
+                           different access token is set (the next login)
   - PermissionException -> KitePermissionError (fatal: e.g. no historical-data plan)
   - network / 429 / 5xx -> retried with exponential backoff + jitter, then KiteRequestError
   - input / other       -> KiteRequestError (caller decides; ingest marks the symbol failed)
@@ -10,7 +12,10 @@ Historical calls share a token bucket (3 req/s default). No GTT code. Orders: on
 retried: a retried order could be placed twice) and orders() is read-only (callers keep only their own order ids).
 """
 
+import hashlib
+import json
 import random
+import threading
 import time
 from datetime import date, datetime, timedelta
 from typing import Callable, Optional
@@ -38,6 +43,82 @@ class KitePermissionError(KiteError):
 
 class KiteRequestError(KiteError):
     """A single request failed after retries (or was not retryable)."""
+
+
+# --- dead session: the first rejected token pauses every Kite call until a new token arrives ---
+
+DEAD_KEY = "kite.session_dead"          # app_settings: {"token": <sha256 prefix>, "at": ISO} (never the token itself)
+_dead_lock = threading.Lock()
+_dead: dict = {}                        # {"token": hash, "at": ISO} while the session is dead, else empty
+
+
+def _token_hash(token: Optional[str]) -> str:
+    return hashlib.sha256((token or "").encode()).hexdigest()[:16]
+
+
+def _persist_dead(value: Optional[dict]) -> None:
+    try:
+        from backend.database.models import get_db, set_setting
+        with get_db() as conn:
+            set_setting(conn, DEAD_KEY, json.dumps(value) if value else "")
+    except Exception:  # best effort: the in-memory flag still holds
+        logger.debug("Kite dead-session flag not saved", exc_info=True)
+
+
+def session_dead(token: Optional[str]) -> bool:
+    """True while `token` is the access token Kite rejected (no Kite call is made with it)."""
+    with _dead_lock:
+        return bool(_dead) and _dead.get("token") == _token_hash(token)
+
+
+def dead_info() -> dict:
+    with _dead_lock:
+        return dict(_dead)
+
+
+def mark_session_dead(token: Optional[str]) -> bool:
+    """Record that Kite rejected `token`. Logs one warning on the first rejection; True when newly marked."""
+    h = _token_hash(token)
+    with _dead_lock:
+        if _dead.get("token") == h:
+            return False
+        _dead.clear()
+        _dead.update({"token": h, "at": datetime.now(IST).isoformat(timespec="seconds")})
+        value = dict(_dead)
+    if token:
+        logger.warning("Kite session ended (token rejected) · paused Kite calls until the next login")
+    else:                                               # no token held at all: nothing ended, the app shows "log in"
+        logger.debug("Kite call without a token rejected · paused Kite calls until the next login")
+    _persist_dead(value)
+    return True
+
+
+def clear_session_dead(persist: bool = True) -> None:
+    with _dead_lock:
+        had = bool(_dead)
+        _dead.clear()
+    if had and persist:
+        _persist_dead(None)
+
+
+def restore_session_dead(token: Optional[str]) -> bool:
+    """On start-up: keep the dead flag only when the stored token is the one Kite rejected. True if still dead."""
+    try:
+        from backend.database.models import get_db, get_setting
+        with get_db() as conn:
+            raw = get_setting(conn, DEAD_KEY)
+        saved = json.loads(raw) if raw else None
+    except Exception:
+        saved = None
+    if saved and saved.get("token") == _token_hash(token):
+        with _dead_lock:
+            _dead.clear()
+            _dead.update(saved)
+        return True
+    clear_session_dead(persist=False)
+    if saved:
+        _persist_dead(None)                             # a different token is stored: Kite calls resume
+    return False
 
 
 def _classify(exc: Exception) -> str:
@@ -118,12 +199,14 @@ class KiteClient:
 
     def generate_session(self, request_token: str) -> dict:
         data = self._call(self.api_bucket, "generate_session",
-                          self.kite.generate_session, request_token, api_secret=self.config.api_secret)
+                          self.kite.generate_session, request_token, api_secret=self.config.api_secret, _login=True)
         self.set_access_token(data["access_token"])
         logger.info("Kite session generated for user %s", data.get("user_id", "?"))
         return data
 
     def set_access_token(self, token: str) -> None:
+        if not session_dead(token):
+            clear_session_dead()                          # a different token: Kite calls resume
         self.config.access_token = token
         self.kite.set_access_token(token)
 
@@ -233,7 +316,15 @@ class KiteClient:
 
     # --- core ---
 
-    def _call(self, bucket: Optional[TokenBucket], what: str, fn, *args, _once: bool = False, **kwargs):
+    @property
+    def session_dead(self) -> bool:
+        """True while the held token is the one Kite rejected (calls fail fast until the next login)."""
+        return session_dead(self.config.access_token)
+
+    def _call(self, bucket: Optional[TokenBucket], what: str, fn, *args, _once: bool = False,
+              _login: bool = False, **kwargs):
+        if not _login and session_dead(self.config.access_token):     # no network call, no log: log in again
+            raise KiteAuthError(f"{what}: Kite session ended (token rejected). Log in again.")
         attempts = 1 if _once else max(1, self.ingest.max_retries + 1)
         for attempt in range(attempts):
             if bucket is not None:
@@ -243,6 +334,8 @@ class KiteClient:
             except Exception as exc:  # classified below, never swallowed
                 kind = _classify(exc)
                 if kind == "auth":
+                    if not _login:
+                        mark_session_dead(self.config.access_token)
                     raise KiteAuthError(f"{what}: Kite token rejected ({exc}). Log in again.") from exc
                 if kind == "permission":
                     raise KitePermissionError(f"{what}: permission denied ({exc}). "

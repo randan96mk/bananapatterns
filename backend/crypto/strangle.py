@@ -26,6 +26,7 @@ from html import escape
 from typing import Callable, Optional
 
 from backend.crypto import feed
+from backend.crypto import delta_health as dh
 from backend.crypto import pebuy as pb
 from backend.crypto import pebuy_delta as dx
 from backend.crypto import scalper as sc
@@ -294,7 +295,7 @@ def side_state(night: str, side: str, r: dict) -> dict:
 
 # --- the engine (one instance per app: the service thread and the routes share it) ---------------------------------------------------
 
-class Strangle:
+class Strangle(dh.DeltaErrors):
     def __init__(self, state=None, client: Optional[feed.DeltaClient] = None, private: Optional[Callable[[], dx.Client]] = None,
                  clock: Callable[[], float] = _time.time, notify: Optional[Callable[[str, str], bool]] = None):
         self.state = state
@@ -310,9 +311,11 @@ class Strangle:
         self.mk_at = 0.0
         self.checked_minute: Optional[int] = None
         self.real_error: Optional[dict] = None
-        self.last_error: Optional[str] = None
+        self.last_error: Optional[str] = None      # Delta errors: text + since / cleared (delta_health.DeltaErrors)
         self.running = False
         self.ticks: dict = {}
+
+    ERR_NAME = "Strangle"
 
     # telegram
     def send(self, key: str, lines: list[str]) -> bool:
@@ -342,17 +345,21 @@ class Strangle:
                 out["cand"][side], out["near"][side] = pick(chain, now, side, r["premium_cap"])
             out["chain_n"] = len(chain)
         except Exception as exc:
-            out["error"] = f"{type(exc).__name__}: {str(exc)[:100]}"
+            out["error"] = f"{type(exc).__name__}: {dh.clean_error(str(exc))[:100]}"
             self.last_error = out["error"]
+        else:
+            self.error_cleared(now)                     # a good market read: the last error is "recovered"
         self.mk, self.mk_at = out, now
         return out
 
     def option(self, symbol: str) -> Optional[dict]:
         try:
-            return parse(self.client.get(pb.TICKER_URL.format(symbol=symbol), {}, timeout=sc.TICKER_TIMEOUT_S).get("result") or {})
+            out = parse(self.client.get(pb.TICKER_URL.format(symbol=symbol), {}, timeout=sc.TICKER_TIMEOUT_S).get("result") or {})
         except Exception as exc:
-            self.last_error = f"option ticker: {type(exc).__name__}: {str(exc)[:100]}"
+            self.last_error = f"option ticker: {type(exc).__name__}: {dh.clean_error(str(exc))[:100]}"
             return None
+        self.error_cleared()
+        return out
 
     def tick(self, symbol: str) -> float:
         if symbol not in self.ticks:
@@ -666,8 +673,12 @@ class Strangle:
                 try:
                     self.step()
                 except Exception as exc:
-                    self.last_error = f"{type(exc).__name__}: {str(exc)[:160]}"
-                    logger.exception("₿ Strangle step failed")
+                    if dh.db_locked(exc):               # the weekly archive holds the database: retry next tick
+                        logger.debug("₿ Strangle step: database busy (%s); retrying next tick", exc)
+                    else:
+                        self.last_error = f"{type(exc).__name__}: {dh.clean_error(str(exc))[:160]}"
+                        logger.exception("₿ Strangle step failed")
+                self.error_watch()
             self._wake.wait(WATCH_S if act else 30)
             self._wake.clear()
 
@@ -790,7 +801,7 @@ def state(svc: Optional[Strangle] = None, now: Optional[float] = None) -> dict:
             "sl_alerts": [f"{x['side'].upper()} {fmt(x['strike'])}: SL not on Delta — app watching" for x in opens
                           if x["mode"] == "real" and x.get("sl_mode") == "app_watch"],
             "real_error": ({**svc.real_error, "at_label": _dmt(svc.real_error["at"])} if svc and svc.real_error else None),
-            "health": {"running": bool(svc and svc.running), "last_error": svc.last_error if svc else None}}
+            "health": pb.health(svc, now)}
 
 
 def _period(mode: str, days_n: int, now: float) -> tuple[list[dict], list[dict]]:

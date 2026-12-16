@@ -17,6 +17,7 @@ from typing import Optional
 from backend.config import IST
 from backend.database.models import get_candles, get_db, upsert_candles
 from backend.ingest.holidays import is_trading_day
+from backend.kite_api.client import KiteAuthError
 from backend.logging_config.logger import setup_logger
 
 logger = setup_logger("indices")
@@ -116,7 +117,10 @@ class IndexTicker:
                 try:
                     return self._live(now, status)
                 except Exception as exc:                        # Kite hiccup: show the stored closes
-                    logger.warning("Index ticker live data failed: %s", exc)
+                    if isinstance(exc, KiteAuthError):          # session ended: the client logged it once
+                        logger.debug("Index ticker live data paused: %s", exc)
+                    else:
+                        logger.warning("Index ticker live data failed: %s", exc)
                     out = self._stored(now, status)
                     out["error"] = str(exc)[:200]
                     return out
