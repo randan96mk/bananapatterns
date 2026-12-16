@@ -36,6 +36,7 @@ from typing import Callable, Optional
 
 from backend.config import IST
 from backend.crypto import feed
+from backend.crypto import delta_health as dh
 from backend.crypto import pebuy_delta as dx
 from backend.crypto import scalper as sc
 from backend.database.models import get_db
@@ -385,7 +386,7 @@ def decide(day: str, now: float, mode: str, decision: str, reason: Optional[str]
 
 # --- the engine (one instance per app: the service thread and the routes share it) ---------------------------------------------------
 
-class PeBuy:
+class PeBuy(dh.DeltaErrors):
     def __init__(self, state=None, client: Optional[feed.DeltaClient] = None, private: Optional[Callable[[], dx.Client]] = None,
                  clock: Callable[[], float] = _time.time, notify: Optional[Callable[[str, str], bool]] = None):
         self.state = state
@@ -403,9 +404,11 @@ class PeBuy:
         self.checked_day: Optional[str] = None
         self.last_rows: list = []
         self.real_error: Optional[dict] = None
-        self.last_error: Optional[str] = None
+        self.last_error: Optional[str] = None      # Delta errors: text + since / cleared (delta_health.DeltaErrors)
         self.running = False
         self.ticks: dict = {}
+
+    ERR_NAME = "PE buyer"
 
     # telegram
     def send(self, key: str, lines: list[str]) -> bool:
@@ -434,17 +437,21 @@ class PeBuy:
                 cs = self.client.candles(SYMBOL, tf, int(now) - s * (n * 4 + 10), int(now))
                 out[k], out[f"{k}_t"] = ema_closed(cs, tf, n, now)
         except Exception as exc:
-            out["error"] = f"{type(exc).__name__}: {str(exc)[:100]}"
+            out["error"] = f"{type(exc).__name__}: {dh.clean_error(str(exc))[:100]}"
             self.last_error = out["error"]
+        else:
+            self.error_cleared(now)                     # a good market read: the last error is "recovered"
         self.mk, self.mk_at = out, now
         return out
 
     def option(self, symbol: str) -> Optional[dict]:
         try:
-            return parse_put(self.client.get(TICKER_URL.format(symbol=symbol), {}, timeout=sc.TICKER_TIMEOUT_S).get("result") or {})
+            out = parse_put(self.client.get(TICKER_URL.format(symbol=symbol), {}, timeout=sc.TICKER_TIMEOUT_S).get("result") or {})
         except Exception as exc:
-            self.last_error = f"option ticker: {type(exc).__name__}: {str(exc)[:100]}"
+            self.last_error = f"option ticker: {type(exc).__name__}: {dh.clean_error(str(exc))[:100]}"
             return None
+        self.error_cleared()
+        return out
 
     def tick(self, symbol: str) -> float:
         """The product's tick size (Delta public products), else pebuy_delta.DEFAULT_TICK."""
@@ -759,8 +766,12 @@ class PeBuy:
                 try:
                     self.step()
                 except Exception as exc:
-                    self.last_error = f"{type(exc).__name__}: {str(exc)[:160]}"
-                    logger.exception("₿ PE buyer step failed")
+                    if dh.db_locked(exc):               # the weekly archive holds the database: retry next tick
+                        logger.debug("₿ PE buyer step: database busy (%s); retrying next tick", exc)
+                    else:
+                        self.last_error = f"{type(exc).__name__}: {dh.clean_error(str(exc))[:160]}"
+                        logger.exception("₿ PE buyer step failed")
+                self.error_watch()
             self._wake.wait(WATCH_S if act else 30)
             self._wake.clear()
 
@@ -839,7 +850,13 @@ def state(svc: Optional[PeBuy] = None, now: Optional[float] = None) -> dict:
                       "note": f"If {b} passes with a ✗: “no trade today · <the first failing rule>” (logged + Telegram)."},
             "positions": [position_view(t, now, r) for t in opens], "usd_inr": usd_inr(), "contract_btc": CONTRACT_BTC,
             "real_error": ({**svc.real_error, "at_label": _dmt(svc.real_error["at"])} if svc and svc.real_error else None),
-            "health": {"running": bool(svc and svc.running), "last_error": svc.last_error if svc else None}}
+            "health": health(svc, now)}
+
+
+def health(svc, now: float) -> dict:
+    """{running, last_error {text, at, cleared_at} | None, line {tone, text, detail} | None} (delta_health.health_line)."""
+    info = svc.error_info() if svc is not None and hasattr(svc, "error_info") else None
+    return {"running": bool(svc and svc.running), "last_error": info, "line": dh.health_line(info, now, WATCH_S)}
 
 
 def _period(mode: str, days_n: int, now: float) -> tuple[list[dict], list[dict]]:

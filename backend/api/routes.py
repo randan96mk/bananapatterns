@@ -127,6 +127,8 @@ class AppState:
         """False once a DB-stored token passes 06:00 IST (also clears it from the client)."""
         if not self.client.has_token:
             return False
+        if getattr(self.client, "session_dead", False) is True:   # Kite rejected this token: "log in" until a new one
+            return False
         if self.token_source == "db":
             with get_db() as conn:
                 if auth.load_fresh_token(conn) is None:

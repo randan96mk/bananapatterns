@@ -113,3 +113,49 @@ def test_revised_latest_close_refreshes_the_overlap_without_a_full_refetch(fake_
     with get_db() as conn:
         rows = {c["date"]: c for c in get_candles(conn, 7)}
     assert rows["2026-10-20"]["close"] == pytest.approx(last["close"])
+
+
+def test_stale_instrument_code_refreshes_the_list_once_and_retries(fake_kite, make_client):
+    """HFCL / HEGRAPHITE: Kite's InputException "invalid token" for a stale code → one instrument-list refresh per run,
+    the symbol re-resolved and retried once under its new code (old rows kept); a symbol gone from the list gets one
+    clear line instead of the error."""
+    client = _setup_universe(fake_kite, make_client, max_retries=0)
+    with get_db() as conn:
+        from backend.database.models import upsert_candles
+        upsert_candles(conn, 3, [{"date": "2025-09-30", "open": 1, "high": 1, "low": 1, "close": 1, "volume": 1}])
+    moved = [dict(i) for i in INSTRUMENTS if i["tradingsymbol"] not in ("ABB",)]
+    for i in moved:
+        if i["tradingsymbol"] == "HFCL-BE":
+            i["instrument_token"] = 33                          # HFCL got a new code; ABB left the list
+    fake_kite._instruments = moved
+    fake_kite.series[33] = make_series(date(2025, 10, 1), END)
+    original = fake_kite.historical_data
+
+    def stale(token, *a, **k):
+        if token in (3, 3329):
+            raise kex.InputException("invalid token")
+        return original(token, *a, **k)
+    fake_kite.historical_data = stale
+    snap = cd.run_sync(client, client.ingest, cd.JobState(), now=datetime(2026, 10, 23, 18, 0, tzinfo=IST))
+    assert len([c for c in fake_kite.calls if c[0] == "instruments"]) == 2      # the setup + one refresh this run
+    assert snap["failed"] == 1 and snap["errors"][0]["symbol"] == "ABB"
+    assert "not in Kite's instrument list any more (renamed or delisted?)" in snap["errors"][0]["error"]
+    with get_db() as conn:
+        assert len(get_candles(conn, 33)) > 200                                  # synced under the new code
+        assert len(get_candles(conn, 3)) == 1                                    # the old rows stay
+        st = conn.execute("SELECT last_error FROM ingest_status WHERE instrument_token = 33").fetchone()
+    assert st[0] is None
+
+
+def test_invalid_token_without_a_new_code_is_still_recorded(fake_kite, make_client):
+    client = _setup_universe(fake_kite, make_client, max_retries=0)
+    original = fake_kite.historical_data
+
+    def stale(token, *a, **k):
+        if token == 408065:
+            raise kex.InputException("invalid token")
+        return original(token, *a, **k)
+    fake_kite.historical_data = stale
+    snap = cd.run_sync(client, client.ingest, cd.JobState(), now=datetime(2026, 10, 23, 18, 0, tzinfo=IST))
+    assert snap["failed"] == 1 and "invalid token" in snap["errors"][0]["error"]
+    assert not client.session_dead
