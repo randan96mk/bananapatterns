@@ -251,3 +251,21 @@ export const strangleSl = (leg, price) => req('PUT', '/api/crypto/strangle/sl', 
 export const strangleTrades = (mode = 'all', days = 30) => req('GET', `/api/crypto/strangle/trades?mode=${encodeURIComponent(mode)}&days=${encodeURIComponent(days)}`);
 export const strategyGuide = () => req('GET', '/api/strategies/guide');
 export const strangleExportUrl = (mode = 'all', days = 30) => `/api/crypto/strangle/export.csv?mode=${encodeURIComponent(mode)}&days=${encodeURIComponent(days)}`;
+// 🥇 Gold breakout: XAUT perp morning range breakout, two units (paper by default) · stream topic "crypto_goldbrk"
+export const getGold = () => req('GET', '/api/crypto/goldbrk/state');
+export const goldRules = (body) => req('PUT', '/api/crypto/goldbrk/rules', body);   // {values} or {reset: true}
+export const goldSwitch = (name, on, confirm = false) => req('PUT', '/api/crypto/goldbrk/switch', { name, on, confirm });
+export const goldExit = () => req('POST', '/api/crypto/goldbrk/exit', { confirm: true });
+export const goldKill = () => req('POST', '/api/crypto/goldbrk/kill', {});
+export const goldSl = (leg, price) => req('PUT', '/api/crypto/goldbrk/sl', { leg, price });   // REAL only: moves the shared stop on Delta
+export const goldTrades = (mode = 'all', days = 30) => req('GET', `/api/crypto/goldbrk/trades?mode=${encodeURIComponent(mode)}&days=${encodeURIComponent(days)}`);
+export const goldExportUrl = (mode = 'all', days = 30) => `/api/crypto/goldbrk/export.csv?mode=${encodeURIComponent(mode)}&days=${encodeURIComponent(days)}`;
+// ₿ Daily seller: one BTC daily-expiry option sold a day by the 1h trend (paper by default) · stream topic "crypto_dailysell"
+export const getDaily = () => req('GET', '/api/crypto/dailysell/state');
+export const dailyRules = (body) => req('PUT', '/api/crypto/dailysell/rules', body);   // {values} or {reset: true}
+export const dailySwitch = (name, on, confirm = false) => req('PUT', '/api/crypto/dailysell/switch', { name, on, confirm });
+export const dailyExit = (leg) => req('POST', '/api/crypto/dailysell/exit', { leg, confirm: true });
+export const dailyKill = () => req('POST', '/api/crypto/dailysell/kill', {});
+export const dailySl = (leg, price) => req('PUT', '/api/crypto/dailysell/sl', { leg, price });   // REAL only: moves the SL on Delta
+export const dailyTrades = (mode = 'all', days = 30) => req('GET', `/api/crypto/dailysell/trades?mode=${encodeURIComponent(mode)}&days=${encodeURIComponent(days)}`);
+export const dailyExportUrl = (mode = 'all', days = 30) => `/api/crypto/dailysell/export.csv?mode=${encodeURIComponent(mode)}&days=${encodeURIComponent(days)}`;

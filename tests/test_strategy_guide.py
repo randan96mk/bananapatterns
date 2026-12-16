@@ -13,6 +13,8 @@ STRATEGIES = {
     "options": "backend/options/book.py",
     "pebuy": "backend/crypto/pebuy.py",
     "strangle": "backend/crypto/strangle.py",
+    "goldbrk": "backend/crypto/goldbrk.py",
+    "dailysell": "backend/crypto/dailysell.py",
     "sweeps": "backend/crypto/signals.py",
     "tips": "backend/tips/plan.py",
     "legacy": "backend/crypto/scalper.py",
@@ -34,7 +36,8 @@ def test_no_guide_block_without_a_registered_strategy():
 
 def test_the_how_it_works_links_point_at_blocks():
     src = ROOT / "frontend" / "src" / "components"
-    for f, key in (("StrangleSellerPage.jsx", "strangle"), ("PeBuyerPage.jsx", "pebuy")):
+    for f, key in (("StrangleSellerPage.jsx", "strangle"), ("PeBuyerPage.jsx", "pebuy"), ("GoldBreakoutPage.jsx", "goldbrk"),
+                   ("DailySellerPage.jsx", "dailysell")):
         assert f'GuideLink id="guide-{key}"' in (src / f).read_text(encoding="utf-8")
 
 
@@ -53,3 +56,4 @@ def test_guide_endpoint_has_every_strategy():
         routes.S = orig
     assert set(d) == set(STRATEGIES)
     assert d["strangle"]["rules"]["premium_cap"] > 0 and d["pebuy"]["rules"]["size"] > 0
+    assert d["goldbrk"]["rules"]["r_cap"] > 0 and d["goldbrk"]["split"] == {"a": 500, "b": 500} and d["dailysell"]["rules"]["target_delta"] > 0

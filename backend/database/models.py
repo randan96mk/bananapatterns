@@ -581,6 +581,47 @@ CREATE INDEX IF NOT EXISTS idx_crypto_strangle_trades_night ON crypto_strangle_t
 CREATE TABLE IF NOT EXISTS crypto_strangle_days (night TEXT NOT NULL, side TEXT NOT NULL CHECK(side IN ('call', 'put', 'night')),
     decided_at REAL NOT NULL, mode TEXT NOT NULL DEFAULT 'paper', decision TEXT NOT NULL CHECK(decision IN ('skipped', 'off')),
     reason TEXT, PRIMARY KEY (night, side));
+-- 🥇 Gold breakout (backend/crypto/goldbrk.py): the XAUTUSD perpetual on Delta Exchange India, the morning range (the
+-- 6:00–6:30 IST 30m candle) broken on the 7:00 / 7:30 closes, one trade a day in two units (A to a 3R target, B trailed).
+-- day = the IST date of the box; crypto_gold_days = the box, the signal closes, the plan and how the day ended;
+-- crypto_gold_positions = the shared stop / best price / Delta orders; crypto_gold_trades = one row per unit. Never deleted.
+CREATE TABLE IF NOT EXISTS crypto_gold_config (key TEXT PRIMARY KEY, value TEXT NOT NULL, updated REAL);
+CREATE TABLE IF NOT EXISTS crypto_gold_days (
+    day TEXT PRIMARY KEY, mode TEXT NOT NULL DEFAULT 'paper', status TEXT NOT NULL DEFAULT 'waiting', box_hi REAL, box_lo REAL,
+    signals_json TEXT, plan_json TEXT, plans_json TEXT, reason TEXT, position_id INTEGER, rules_json TEXT, decided_at REAL, updated REAL);
+CREATE TABLE IF NOT EXISTS crypto_gold_positions (
+    id INTEGER PRIMARY KEY AUTOINCREMENT, day TEXT NOT NULL, mode TEXT NOT NULL DEFAULT 'paper' CHECK(mode IN ('paper', 'real')),
+    side TEXT NOT NULL CHECK(side IN ('long', 'short')), symbol TEXT NOT NULL, product_id INTEGER, contract_value REAL NOT NULL,
+    size INTEGER NOT NULL, size_a INTEGER NOT NULL, size_b INTEGER NOT NULL, entry_level REAL, trigger_px REAL, struct_stop REAL,
+    atr_in REAL, entry_at REAL NOT NULL, fill_px REAL NOT NULL, r REAL NOT NULL, r_capped INTEGER, stop_px REAL, stop_kind TEXT,
+    target_px REAL, best_px REAL, atr_now REAL, be_at REAL, trail_at REAL, last_move_at REAL, time_exit_at REAL,
+    state TEXT NOT NULL DEFAULT 'open' CHECK(state IN ('open', 'closed')), exit_at REAL, exit_reason TEXT,
+    last_mark REAL, last_bid REAL, last_ask REAL, last_at REAL, exit_error TEXT, stop_log TEXT, events_json TEXT, rules_json TEXT,
+    usd_inr REAL, entry_order_ids TEXT, sl_mode TEXT, sl_order_ids TEXT, tp_order_ids TEXT, bracket_id TEXT, delta_sl REAL, sl_log TEXT);
+CREATE TABLE IF NOT EXISTS crypto_gold_trades (
+    id INTEGER PRIMARY KEY AUTOINCREMENT, position_id INTEGER NOT NULL, day TEXT NOT NULL,
+    mode TEXT NOT NULL DEFAULT 'paper' CHECK(mode IN ('paper', 'real')), unit TEXT NOT NULL CHECK(unit IN ('A', 'B')),
+    side TEXT NOT NULL CHECK(side IN ('long', 'short')), symbol TEXT NOT NULL, size INTEGER NOT NULL, contract_value REAL NOT NULL,
+    entry_at REAL NOT NULL, entry_px REAL NOT NULL, r REAL, stop_in REAL, target_px REAL, exit_at REAL, exit_px REAL, exit_reason TEXT,
+    fees_usd REAL, pnl_usd REAL, pnl_inr REAL, usd_inr REAL, exit_order_ids TEXT,
+    state TEXT NOT NULL DEFAULT 'open' CHECK(state IN ('open', 'closed')));
+CREATE INDEX IF NOT EXISTS idx_crypto_gold_trades_day ON crypto_gold_trades(day, position_id, unit);
+-- ₿ Daily seller (backend/crypto/dailysell.py): one BTC daily-expiry option sold a day at 16:00–16:04 IST on Delta Exchange
+-- India, the side from BTC vs the 1h EMA 200 (above → put, below → call), |delta| ≤ 0.40; stop 2× the sell, target the
+-- premium ≤ $1, time exit 17:28. day = the IST date; times unix seconds; prices USD. Never deleted.
+CREATE TABLE IF NOT EXISTS crypto_daily_config (key TEXT PRIMARY KEY, value TEXT NOT NULL, updated REAL);
+CREATE TABLE IF NOT EXISTS crypto_daily_trades (
+    id INTEGER PRIMARY KEY AUTOINCREMENT, day TEXT NOT NULL, mode TEXT NOT NULL DEFAULT 'paper' CHECK(mode IN ('paper', 'real')),
+    side TEXT NOT NULL CHECK(side IN ('call', 'put')), trend TEXT, symbol TEXT NOT NULL, product_id INTEGER, strike REAL, expiry_at REAL,
+    size INTEGER NOT NULL, contract_value REAL NOT NULL, entry_at REAL NOT NULL, entry_px REAL NOT NULL, entry_bid REAL, entry_ask REAL,
+    entry_mark REAL, delta_in REAL, btc_in REAL, ema_in REAL, stop_px REAL, target_px REAL, time_exit_at REAL, exit_at REAL, exit_px REAL,
+    exit_ask REAL, exit_mark REAL, exit_reason TEXT, btc_out REAL, fees_usd REAL, pnl_usd REAL, pnl_inr REAL, usd_inr REAL,
+    entry_order_ids TEXT, exit_order_ids TEXT, last_mark REAL, last_bid REAL, last_ask REAL, last_btc REAL, last_at REAL, exit_error TEXT,
+    state TEXT NOT NULL DEFAULT 'open' CHECK(state IN ('open', 'closed')), rules_json TEXT, events_json TEXT,
+    sl_mode TEXT, sl_order_ids TEXT, tp_order_ids TEXT, bracket_id TEXT, delta_sl REAL, delta_tp REAL, sl_log TEXT);
+CREATE INDEX IF NOT EXISTS idx_crypto_daily_trades_day ON crypto_daily_trades(day, id);
+CREATE TABLE IF NOT EXISTS crypto_daily_days (day TEXT PRIMARY KEY, decided_at REAL NOT NULL, mode TEXT NOT NULL DEFAULT 'paper',
+    decision TEXT NOT NULL CHECK(decision IN ('off', 'no_trade')), reason TEXT);
 CREATE TABLE IF NOT EXISTS ingest_runs (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     kind TEXT NOT NULL,

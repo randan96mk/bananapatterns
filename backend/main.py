@@ -104,6 +104,20 @@ async def lifespan(app: FastAPI):
             state.strangle.start()
     except Exception:
         logger.exception("Crypto Strangle seller start failed")
+    try:                                  # 🥇 Gold breakout: one thread, idle until Enabled or a position is open (paper unless Real + keys)
+        from backend.crypto import goldbrk as crypto_goldbrk
+        state.goldbrk = crypto_goldbrk.GoldBreakout(state)
+        if os.getenv("BP_NO_CRYPTO") != "1":
+            state.goldbrk.start()
+    except Exception:
+        logger.exception("Crypto Gold breakout start failed")
+    try:                                  # ₿ Daily seller: one thread, idle until Enabled or a leg is open (paper unless Real + keys)
+        from backend.crypto import dailysell as crypto_dailysell
+        state.dailysell = crypto_dailysell.DailySell(state)
+        if os.getenv("BP_NO_CRYPTO") != "1":
+            state.dailysell.start()
+    except Exception:
+        logger.exception("Crypto Daily seller start failed")
     if os.getenv("BP_NO_SCHEDULER") != "1":
         state.scheduler.start()           # evening job, reminders, login links, intraday heads-up, weekly refresh
         try:                              # 🤖 a deploy at night: the skipped night jobs are queued again

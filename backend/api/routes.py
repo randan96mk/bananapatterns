@@ -56,6 +56,8 @@ class AppState:
         self.scalper = None                   # ₿ v1's ScalperService: no longer started (legacy 1m records stay readable)
         self.pebuy = None                     # ₿ backend.crypto.pebuy.PeBuy, set at startup
         self.strangle = None                  # ₿ backend.crypto.strangle.Strangle, set at startup
+        self.goldbrk = None                   # 🥇 backend.crypto.goldbrk.GoldBreakout, set at startup
+        self.dailysell = None                 # ₿ backend.crypto.dailysell.DailySell, set at startup
         self.tips_stream = None               # 📡 backend.tips.stream.Stream, only while tips.quote_stream is on
         self.tips_stream_ok = False           # 📡 this process runs the Tips threads (set at startup)
 
@@ -2941,6 +2943,190 @@ def crypto_strangle_export(mode: str = "all", days: int = Query(30, ge=1, le=365
     return PlainTextResponse(text, media_type="text/csv; charset=utf-8", headers={"Content-Disposition": f'attachment; filename="{name}"'})
 
 
+# --- 🥇 Gold breakout: XAUT perp morning range breakout (paper by default; real only with the .env keys + the Real switch) --
+
+def _goldbrk():
+    from backend.crypto import goldbrk as gb
+    svc = getattr(S(), "goldbrk", None)
+    if svc is None:
+        svc = S().goldbrk = gb.GoldBreakout(S())
+    return svc
+
+
+def crypto_goldbrk_view():
+    from backend.crypto import goldbrk as gb
+    return gb.state(_goldbrk())
+
+
+@router.get("/crypto/goldbrk/state")
+def crypto_goldbrk_state():
+    """🥇 The Gold breakout: switches, today's plan + chart, the open position (both units), the rules, the keys ("set" /
+    "not set" only), the last real error (also the stream topic "crypto_goldbrk")."""
+    return crypto_goldbrk_view()
+
+
+@router.put("/crypto/goldbrk/rules")
+def crypto_goldbrk_rules(body: dict):
+    """🥇 {values} (validated; 422 with the reason) or {reset: true}. Used from the next day."""
+    from backend.crypto import goldbrk as gb
+    values = body.get("values") or {}
+    if not isinstance(values, dict):
+        raise HTTPException(422, "values must be an object")
+    try:
+        r = gb.save_rules(values, reset=bool(body.get("reset")))
+    except ValueError as exc:
+        raise HTTPException(422, str(exc))
+    logger.info("🥇 Gold rules saved: %s", r)
+    return crypto_goldbrk_view()
+
+
+@router.put("/crypto/goldbrk/switch")
+def crypto_goldbrk_switch(body: dict):
+    """🥇 {name: enabled|paper|real|telegram|kill, on, confirm}: Real on needs both keys and confirm; kill on closes both
+    units and cancels the plan."""
+    try:
+        _goldbrk().set_switch(str(body.get("name") or ""), _truthy(body.get("on")), confirm=_truthy(body.get("confirm")))
+    except ValueError as exc:
+        raise HTTPException(422, str(exc))
+    return crypto_goldbrk_view()
+
+
+@router.post("/crypto/goldbrk/exit")
+def crypto_goldbrk_exit(body: dict):
+    """🥇 {confirm: true}: "Exit now" closes every open unit at the market (paper or real)."""
+    if not _truthy(body.get("confirm")):
+        raise HTTPException(422, "exit needs confirm: true")
+    from backend.crypto import goldbrk as gb
+    if gb.open_position() is None:
+        raise HTTPException(422, "no open position")
+    return {"exit": _goldbrk().exit_all("exit_now"), "state": crypto_goldbrk_view()}
+
+
+@router.post("/crypto/goldbrk/kill")
+def crypto_goldbrk_kill(body: Optional[dict] = None):
+    """🥇 The kill switch on: closes both units, cancels the plan and blocks new plans until it is turned off."""
+    _goldbrk().set_switch("kill", True)
+    return crypto_goldbrk_view()
+
+
+@router.put("/crypto/goldbrk/sl")
+def crypto_goldbrk_sl(body: dict):
+    """🥇 {leg: position id, price}: moves the open REAL position's shared stop on Delta. Rejected: the old stop stays."""
+    try:
+        res = _goldbrk().edit_sl(int(body.get("leg")), float(body.get("price")))
+    except (TypeError, ValueError) as exc:
+        raise HTTPException(422, str(exc))
+    return {**res, "state": crypto_goldbrk_view()}
+
+
+@router.get("/crypto/goldbrk/trades")
+def crypto_goldbrk_trades(mode: str = "all", days: int = Query(30, ge=1, le=3650)):
+    """🥇 One row per unit + the no-trade / day-off rows (newest first) for ?mode=all|paper|real&days=N, totals per mode."""
+    from backend.crypto import goldbrk as gb
+    if mode not in ("all", "paper", "real"):
+        raise HTTPException(422, "mode must be all, paper or real")
+    return gb.trades_view(mode, days)
+
+
+@router.get("/crypto/goldbrk/export.csv")
+def crypto_goldbrk_export(mode: str = "all", days: int = Query(30, ge=1, le=3650)):
+    from backend.crypto import goldbrk as gb
+    text, name = gb.csv_text(mode, days)
+    return PlainTextResponse(text, media_type="text/csv; charset=utf-8", headers={"Content-Disposition": f'attachment; filename="{name}"'})
+
+
+# --- ₿ Daily seller: one BTC daily-expiry option sold a day by the 1h trend (paper by default; real only with keys + switch) --
+
+def _dailysell():
+    from backend.crypto import dailysell as ds
+    svc = getattr(S(), "dailysell", None)
+    if svc is None:
+        svc = S().dailysell = ds.DailySell(S())
+    return svc
+
+
+def crypto_dailysell_view():
+    from backend.crypto import dailysell as ds
+    return ds.state(_dailysell())
+
+
+@router.get("/crypto/dailysell/state")
+def crypto_dailysell_state():
+    """₿ The Daily seller: switches, today's check, the open leg, the rules, the keys ("set" / "not set" only), the last
+    real error (also the stream topic "crypto_dailysell")."""
+    return crypto_dailysell_view()
+
+
+@router.put("/crypto/dailysell/rules")
+def crypto_dailysell_rules(body: dict):
+    """₿ {values} (validated; 422 with the reason) or {reset: true}. Used from the next check."""
+    from backend.crypto import dailysell as ds
+    values = body.get("values") or {}
+    if not isinstance(values, dict):
+        raise HTTPException(422, "values must be an object")
+    try:
+        r = ds.save_rules(values, reset=bool(body.get("reset")))
+    except ValueError as exc:
+        raise HTTPException(422, str(exc))
+    logger.info("₿ Daily seller rules saved: %s", r)
+    return crypto_dailysell_view()
+
+
+@router.put("/crypto/dailysell/switch")
+def crypto_dailysell_switch(body: dict):
+    """₿ {name: enabled|paper|real|telegram|kill, on, confirm}: Real on needs both keys and confirm; kill on buys the leg back."""
+    try:
+        _dailysell().set_switch(str(body.get("name") or ""), _truthy(body.get("on")), confirm=_truthy(body.get("confirm")))
+    except ValueError as exc:
+        raise HTTPException(422, str(exc))
+    return crypto_dailysell_view()
+
+
+@router.post("/crypto/dailysell/exit")
+def crypto_dailysell_exit(body: dict):
+    """₿ {leg: id, confirm: true}: "Exit now" (buys the leg back at the ask)."""
+    if not _truthy(body.get("confirm")):
+        raise HTTPException(422, "exit needs confirm: true")
+    try:
+        res = _dailysell().exit_leg(int(body.get("leg")))
+    except (TypeError, ValueError) as exc:
+        raise HTTPException(422, str(exc))
+    return {"exit": res, "state": crypto_dailysell_view()}
+
+
+@router.post("/crypto/dailysell/kill")
+def crypto_dailysell_kill(body: Optional[dict] = None):
+    """₿ The kill switch on: buys the open leg back and blocks new entries until it is turned off."""
+    _dailysell().set_switch("kill", True)
+    return crypto_dailysell_view()
+
+
+@router.put("/crypto/dailysell/sl")
+def crypto_dailysell_sl(body: dict):
+    """₿ {leg, price}: moves an open REAL leg's SL on Delta (above the mark). Rejected: the old SL stays (ok false + reason)."""
+    try:
+        res = _dailysell().edit_sl(int(body.get("leg")), float(body.get("price")))
+    except (TypeError, ValueError) as exc:
+        raise HTTPException(422, str(exc))
+    return {**res, "state": crypto_dailysell_view()}
+
+
+@router.get("/crypto/dailysell/trades")
+def crypto_dailysell_trades(mode: str = "all", days: int = Query(30, ge=1, le=3650)):
+    """₿ Legs + no-trade / day-off rows (newest first) for ?mode=all|paper|real&days=N, with the totals per mode."""
+    from backend.crypto import dailysell as ds
+    if mode not in ("all", "paper", "real"):
+        raise HTTPException(422, "mode must be all, paper or real")
+    return ds.trades_view(mode, days)
+
+
+@router.get("/crypto/dailysell/export.csv")
+def crypto_dailysell_export(mode: str = "all", days: int = Query(30, ge=1, le=3650)):
+    from backend.crypto import dailysell as ds
+    text, name = ds.csv_text(mode, days)
+    return PlainTextResponse(text, media_type="text/csv; charset=utf-8", headers={"Content-Disposition": f'attachment; filename="{name}"'})
+
+
 # --- 📘 the strategy guide (Strategies › All strategies): each strategy's live settings, read-only ---------------------------
 
 def _cfg_updated(table: str) -> Optional[str]:
@@ -2958,6 +3144,8 @@ def strategies_guide():
     same values the strategies run on, nothing computed. Read-only; the keys match the guide's block ids (guide-<key>)."""
     from backend.crypto import pebuy as pb
     from backend.crypto import pebuy_delta as dx
+    from backend.crypto import dailysell as dsl
+    from backend.crypto import goldbrk as gb
     from backend.crypto import strangle as st
     c = S().config
     keys_ready = bool(dx.keys_state()["ready"])
@@ -2974,6 +3162,11 @@ def strategies_guide():
                   "fee": {"pct": pb.OPT_FEE_PCT, "cap_pct": pb.OPT_FEE_CAP_PCT, "gst_pct": pb.GST_ON_FEES_PCT}},
         "strangle": {"rules": st.rules(), "switches": st.switches(), "keys_ready": keys_ready, "updated": _cfg_updated("crypto_strangle_config"),
                      "fee": {"pct": pb.OPT_FEE_PCT, "cap_pct": pb.OPT_FEE_CAP_PCT, "gst_pct": pb.GST_ON_FEES_PCT}},
+        "goldbrk": {"rules": gb.rules(), "switches": gb.switches(), "keys_ready": keys_ready, "updated": _cfg_updated("crypto_gold_config"),
+                    "symbol": gb.SYMBOL, "contract": gb.CONTRACT_XAUT, "split": dict(zip(("a", "b"), gb.split(gb.rules()["size"]))),
+                    "fee": {"pct": gb.FEE_PCT, "gst_pct": gb.GST_ON_FEES_PCT, "verified": gb.FEE_VERIFIED}},
+        "dailysell": {"rules": dsl.rules(), "switches": dsl.switches(), "keys_ready": keys_ready, "updated": _cfg_updated("crypto_daily_config"),
+                      "fee": {"pct": pb.OPT_FEE_PCT, "cap_pct": pb.OPT_FEE_CAP_PCT, "gst_pct": pb.GST_ON_FEES_PCT}},
         "sweeps": {k: cr[k] for k in ("enabled", "symbol", "tf", "trigger", "sweep_alerts", "approach_atr", "approach_candles", "touches_per_session",
                                        "session_asia", "session_london", "session_ny", "atr_floor", "stop_mode", "stop_wick_pad", "stop_cap_atr",
                                        "stop_pad", "max_stop", "alert_from", "alert_until", "cooldown_candles", "min_alert_grade", "levels_pd",
@@ -3009,6 +3202,8 @@ def _stream_topics() -> dict:
         "crypto": (crypto_summary, lambda d: 10 if (d or {}).get("enabled") else 60),
         "crypto_pebuy": (crypto_pebuy_view, lambda d: 5 if (d or {}).get("positions") or ((d or {}).get("switches") or {}).get("enabled") else 30),
         "crypto_strangle": (crypto_strangle_view, lambda d: 5 if (d or {}).get("legs") or ((d or {}).get("switches") or {}).get("enabled") else 30),
+        "crypto_goldbrk": (crypto_goldbrk_view, lambda d: 2 if (d or {}).get("position") else 5 if ((d or {}).get("switches") or {}).get("enabled") else 30),
+        "crypto_dailysell": (crypto_dailysell_view, lambda d: 5 if (d or {}).get("legs") or ((d or {}).get("switches") or {}).get("enabled") else 30),
         "crypto_scalp": (crypto_scalp_view, lambda d: 2 if (d or {}).get("live") or ((d or {}).get("health") or {}).get("state") == "running" else 30),
         "ai": (ai_summary, lambda d: 5 if ((d or {}).get("models") or {}).get("pull", {}).get("running") or ((d or {}).get("queue") or {}).get("job") else 60),
     }
