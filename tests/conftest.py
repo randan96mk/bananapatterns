@@ -105,3 +105,12 @@ def make_client():
         cfg = IngestConfig(**{"backoff_base_sec": 0.0, **ingest_overrides})
         return KiteClient(KiteConfig(api_key="key123", api_secret="sec"), cfg, kite=kite, sleep=lambda s: None)
     return _make
+
+
+@pytest.fixture(autouse=True)
+def _fresh_delta_guard():
+    """The Delta backup / verify timers live in the module: each test starts with none."""
+    from backend.crypto import pebuy_delta as dx
+    dx._beyond.clear()
+    dx._verified.clear()
+    yield

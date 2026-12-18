@@ -372,6 +372,34 @@ def open_trades() -> list[dict]:
     return trades("state = 'open'", order="id")
 
 
+def delta_guard(svc, t: dict, now: float, mark: Optional[float], key: str, exit_side: str, size: int, sl: Optional[float],
+                beyond: bool, update: Callable, label: str) -> Optional[str]:
+    """A REAL leg whose SL should rest on Delta: once a minute, check it is really resting there (missing → re-placed, else
+    app_watch + alert); and the app's own backup: the price past the SL for dx.BACKUP_S with the leg still open → "stop"."""
+    if not dx.on_delta(t) or t.get("exit_error"):
+        return None
+    try:
+        v = dx.verify_stop(svc.private(), t, key, now, exit_side, size, sl)
+    except dx.DeltaError:
+        v = None
+    if v:
+        t.update(v["upd"])
+        t["sl_log"] = sl_log_add(t.get("sl_log"), now, v["log"])
+        update(t["id"], sl_log=t["sl_log"], **v["upd"])
+        logger.warning("%s: %s", label, v["alert"])
+        svc.send(f"{key}|slmiss|{int(now)}", [f"{label}: {v['alert']}"])
+        if not dx.on_delta(t):
+            return None                                 # app_watch now: the normal app stop check takes over
+    if mark is not None and dx.backup_due(key, beyond, now):
+        msg = f"price past the SL {fmt(sl, 2)} for {int(dx.BACKUP_S)} s with the leg still open · app backup closes it"
+        t["sl_log"] = sl_log_add(t.get("sl_log"), now, [msg])
+        update(t["id"], sl_log=t["sl_log"])
+        logger.warning("%s: %s", label, msg)
+        svc.send(f"{key}|backup|{int(now)}", [f"{label}: Delta's stop did not fire · {msg}"])
+        return "stop"
+    return None
+
+
 def _update(tid: int, **kw) -> None:
     kw = {k: (json.dumps(v) if isinstance(v, (dict, list)) else v) for k, v in kw.items()}
     with get_db() as conn:
@@ -596,6 +624,11 @@ class PeBuy(dh.DeltaErrors):
             _update(t["id"], **kw)
             t.update(kw)
         reason = force or (None if t.get("exit_error") else self._reason(t, q["mark"] if q else None, now))
+        if reason is None and t.get("mode") == "real":
+            m = q["mark"] if q else None
+            reason = delta_guard(self, t, now, m, f"pebuy:{t['id']}", "sell", t["size"], t.get("delta_sl"),
+                                 m is not None and t.get("delta_sl") is not None and m <= t["delta_sl"], _update,
+                                 f"₿ PE buyer · REAL · #{t['id']}")
         if reason is None:
             return None
         return self.close(t, now, reason, q)

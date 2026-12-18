@@ -785,6 +785,10 @@ class GoldBreakout(dh.DeltaErrors):
         app_stop = p["mode"] != "real" or not dx.on_delta(p) or p.get("delta_sl") is None or abs(float(p["delta_sl"]) - p["stop_px"]) > 1e-9
         if app_stop and (px - p["stop_px"]) * s <= 0:
             return out + self.close_units(p, us, now, "stop", q)
+        if p["mode"] == "real" and pb.delta_guard(self, p, now, px, f"goldbrk:{p['id']}", "sell" if p["side"] == "long" else "buy",
+                                                  sum(u["size"] for u in us), p.get("delta_sl") or p["stop_px"], (px - p["stop_px"]) * s <= 0,
+                                                  _pos_set, f"🥇 Gold · REAL · #{p['id']}"):
+            return out + self.close_units(p, us, now, "stop", q)
         ua = [u for u in us if u["unit"] == "A"]
         if ua and p.get("target_px") is not None and not (p["mode"] == "real" and _ids(p.get("tp_order_ids"))) and (px - p["target_px"]) * s >= 0:
             out += self.close_units(p, ua, now, "target", q)

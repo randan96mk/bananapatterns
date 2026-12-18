@@ -94,7 +94,7 @@ const BLOCKS = [
         ['Exit — first hit', [`target: option +${r.target_pct} %`, `stop: option −${r.stop_pct} %`, `max loss: ${usd(r.max_loss_usd)} actual loss on the position`,
           `time: ${ampm(r.time_exit)} IST next day`, 'kill switch / Exit now']],
         ['Prices & costs', `Paper: ask in, bid out, checked on mark every 5 s · ${fees(x.fee)} · USD → ₹ ${r.usd_inr}`],
-        ['Real', `${x.switches?.real ? 'On' : 'Off'} · needs the Delta keys in .env (${x.keys_ready ? 'set' : 'not set'}) + confirm · stop + target rest on Delta from entry (bracket, else standalone stop, else the app watches) · an entry error → that trade goes paper, red line + Telegram`],
+        ['Real', `${x.switches?.real ? 'On' : 'Off'} · needs the Delta keys in .env (${x.keys_ready ? 'set' : 'not set'}) + confirm · stop + target rest on Delta from entry (bracket, else standalone stop, else the app watches) · an entry error → that trade goes paper, red line + Telegram · backup: checked on Delta every minute (missing → re-placed + Telegram); price past the SL 10 s with the position still open → the app closes it`],
         ['Where to look', 'Strategies → ₿ BTC patterns → PE buyer (checklist, position, trades CSV) · Telegram: entry, exit, no-trade reason'],
       ];
     },
@@ -116,7 +116,7 @@ const BLOCKS = [
           r.loss_cap_usd > 0 ? `night loss cap ${usd(r.loss_cap_usd)} (both legs, after fees): both legs close` : 'night loss cap off',
           `time: ${ampm(r.time_exit)} IST next day (the expiry as a last resort)`, 'kill switch / Exit now (one leg\'s exit never closes the other)']],
         ['Prices & costs', `Paper: sell at bid, buy back at ask (mark when no ask), checked on mark every 5 s · ${fees(x.fee)} · USD → ₹ ${r.usd_inr}`],
-        ['Real', `${x.switches?.real ? 'On' : 'Off'} · needs the Delta keys in .env (${x.keys_ready ? 'set' : 'not set'}) + confirm · stop + target rest on Delta from entry (Delta-side bracket, else standalone stop orders) · if Delta refuses, the app watches and alerts · SL editable with "Update on Delta"`],
+        ['Real', `${x.switches?.real ? 'On' : 'Off'} · needs the Delta keys in .env (${x.keys_ready ? 'set' : 'not set'}) + confirm · stop + target rest on Delta from entry (Delta-side bracket, else standalone stop orders) · if Delta refuses, the app watches and alerts · SL editable with "Update on Delta" · backup: checked on Delta every minute (missing → re-placed + Telegram); price past the SL 10 s with the position still open → the app closes it`],
         ['Where to look', 'Strategies → ₿ BTC patterns → Strangle seller · Telegram: each leg in / out, skipped sides, night summary'],
       ];
     },
@@ -144,7 +144,7 @@ const BLOCKS = [
           `trail: from +${n(r.trail_r, 1)}R the stop follows the best price ∓ ${n(r.trail_atr, 1)} × the current ATR (only tighter, never under break-even)`,
           'the stop is shared: after A exits it covers B only', `time: ${ampm(r.time_exit)} IST the next day`, 'kill switch / Exit now (both units)']],
         ['Prices & costs', `Paper: market fills (ask in for a long, bid out), checked on the mark every 2 s · fees ${x.fee?.pct} % of notional + ${x.fee?.gst_pct} % GST per fill${x.fee?.verified ? '' : ' (unverified for XAUT)'} · USD → ₹ ${r.usd_inr}`],
-        ['Real', `${x.switches?.real ? 'On' : 'Off'} · needs the Delta keys in .env (${x.keys_ready ? 'set' : 'not set'}) + confirm · the plan rests a stop entry with a bracket stop on Delta; A's take-profit as a reduce-only limit; every stop move edits it on Delta · if Delta refuses: attach → standalone stop → the app watches and alerts`],
+        ['Real', `${x.switches?.real ? 'On' : 'Off'} · needs the Delta keys in .env (${x.keys_ready ? 'set' : 'not set'}) + confirm · the plan rests a stop entry with a bracket stop on Delta; A's take-profit as a reduce-only limit; every stop move edits it on Delta · if Delta refuses: attach → standalone stop → the app watches and alerts · backup: checked on Delta every minute (missing → re-placed + Telegram); price past the SL 10 s with the position still open → the app closes it`],
         ['Where to look', 'Strategies → ₿ BTC patterns → Gold breakout (day chart, plan, units, trades CSV) · Telegram: plan, entry, stop moves, exits'],
       ];
     },
@@ -167,7 +167,7 @@ const BLOCKS = [
         ['Exit — first hit', [`stop: option reaches ${n(r.stop_mult, 2)}× its sell price`, `target: option premium at or below ${usd(r.target_usd)} (per 1 BTC, not × size)`,
           `time: ${ampm(r.time_exit)} IST`, r.loss_cap_usd > 0 ? `day loss cap ${usd(r.loss_cap_usd)} (after fees)` : 'day loss cap off', 'kill switch / Exit now']],
         ['Prices & costs', `Paper: sell at bid, buy back at ask (mark when no ask), checked on mark every 5 s · ${fees(x.fee)} · USD → ₹ ${r.usd_inr}`],
-        ['Real', `${x.switches?.real ? 'On' : 'Off'} · needs the Delta keys in .env (${x.keys_ready ? 'set' : 'not set'}) + confirm · stop + target rest on Delta from entry (bracket, else standalone stop orders) · if Delta refuses, the app watches and alerts · SL editable with "Update on Delta"`],
+        ['Real', `${x.switches?.real ? 'On' : 'Off'} · needs the Delta keys in .env (${x.keys_ready ? 'set' : 'not set'}) + confirm · stop + target rest on Delta from entry (bracket, else standalone stop orders) · if Delta refuses, the app watches and alerts · SL editable with "Update on Delta" · backup: checked on Delta every minute (missing → re-placed + Telegram); price past the SL 10 s with the position still open → the app closes it`],
         ['Where to look', 'Strategies → ₿ BTC patterns → Daily seller · Telegram: entry, exit, no-trade reason'],
       ];
     },
