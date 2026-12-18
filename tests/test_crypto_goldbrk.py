@@ -502,3 +502,36 @@ def test_routes(api):
     assert api.get("/api/crypto/goldbrk/trades?mode=x").status_code == 422
     assert api.get("/api/crypto/goldbrk/export.csv").text.startswith("kind,id,position_id")
     assert "event: crypto_goldbrk" in api.get("/api/stream?topics=crypto_goldbrk&once=1").text
+
+
+def test_real_bracket_stop_that_never_fires_is_backed_up_by_the_app(keys):
+    """18 Dec: the bracket stop was accepted, then never fired with the price far below it. The app closes its own size."""
+    sent = []
+    d = Delta()
+    d.open_list = [{"id": 900, "stop_order_type": "stop_loss_order", "side": "sell"}]
+    e, w = planned(delta=d, sent=sent, real=True)
+    p0 = day()["plan_json"]
+    d.fill(p0["order_id"], p0["entry"])
+    e.step(AT("07:05"))
+    p = gb.open_position()
+    w.px(p["stop_px"] - 17)
+    assert not e.step(AT("07:10"))["exits"] and not e.step(AT("07:10") + 5)["exits"]   # Delta's stop gets 10 s
+    n = len(d.calls)
+    out = e.step(AT("07:10") + 11)
+    assert {u["exit_reason"] for u in out["exits"]} == {"stop"} and gb.open_position() is None
+    assert sum(b["size"] for m, pth, b in d.calls[n:] if m == "POST" and b.get("side") == "sell") == 1000   # only the app's size
+    assert any("Delta's stop did not fire" in s for s in sent)
+
+
+def test_real_missing_stop_is_replaced(keys):
+    sent = []
+    d = Delta()                                                       # bracket accepted, but nothing listed as resting
+    e, w = planned(delta=d, sent=sent, real=True)
+    p0 = day()["plan_json"]
+    d.fill(p0["order_id"], p0["entry"])
+    e.step(AT("07:05"))
+    e.step(AT("07:06"))
+    p = gb.open_position()
+    assert p["sl_mode"] == "standalone"
+    assert [b for b in d.by("POST", "/v2/orders") if b.get("stop_order_type") == "stop_loss_order" and b["side"] == "sell"]
+    assert any("SL was missing on Delta" in s for s in sent)
