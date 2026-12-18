@@ -17,6 +17,7 @@ from backend.config import IST, AIConfig, AlertsConfig, AppConfig
 from backend.database.models import get_db, now_ist
 from backend.engine import real
 from backend.options import instruments as oi
+from backend.options import rangebrk as rb
 from tests.test_ai_infra import no_brokers
 from tests.test_ai_notes import FakeNotes, hold
 from tests.test_alerts import FakeTG
@@ -89,9 +90,11 @@ def seed_books():
            "futures": trade("futures_trades", {"symbol": "FT", "side": "short", "book": "paper", "lots": 1, "lot_size": 500, "qty": 500, "in": "2026-11-12", "out": DAY,
                                                "entry": 200.0, "exit": 206.0, "stop": 206.0, "days": 3, "net": -3100.0, "why": "stop hit", "contract": "FT26NOVFUT", "rolls": 0},
                             account="paper_short"),
-           "options": trade("options_trades", {"day": DAY, "n": 1, "bias": "bear", "lots": 1, "qty": 75, "sold": {"strike": 25500, "type": "CE", "entry": 80.0, "exit": 112.0},
-                                               "hedge": {"strike": 25750, "type": "CE"}, "credit": 60.0, "cost": 92.0, "net": -2450.0, "why": "stop", "label": "premium stop",
-                                               "in": "10:05 AM", "out": "11:20 AM", "score": 2, "spot_in": 25400, "spot_out": 25620, "chain_line": "PCR 0.8", "be_t": None}, day=DAY)}
+           "options": rb._insert_trade({"day": DAY, "n": 1, "mode": "paper", "state": "closed", "side": "PE", "strike": 25600.0, "expiry": "2026-11-25",
+                                        "tradingsymbol": "NIFTY26NOV25600PE", "lots": 1, "lot_size": 75, "qty": 75, "entry_px": 120.0, "nifty_in": 25400.0,
+                                        "entry_t": "10:05 AM", "range": {"high": 25500.0, "low": 25420.0}, "target_lvl": 25330.0, "stop_lvl": 25435.0,
+                                        "prem_stop": 80.0, "exit_px": 88.0, "exit_t": "11:20 AM", "nifty_out": 25620.0, "why": "stop", "gross": -2400.0,
+                                        "charges": 50.0, "net": -2450.0})}
     bars("RT", 1000.0, 979.0, 950.0, industry="Chemicals")
     bars("PEER", 100.0, 99.0, 98.6, industry="Chemicals")
     bars("PT", 500.0, 505.0, 520.0)
@@ -116,7 +119,7 @@ def test_closed_today_normalises_the_three_books():
     assert (r["key"], r["symbol"], r["entry"], r["exit"], r["net"], r["label"], r["stop"]) == (f"real:{ids['real']}", "RT", 1000.0, 940.0, -620.0, "stop hit", 940.0)
     assert rows["paper"]["key"] == f"paper:{ids['paper']}" and rows["paper"]["why"] == "close under SMA50" and rows["paper"]["side"] == "long"
     o = rows["options"]
-    assert o["symbol"] == "NIFTY" and o["extra"]["bias"] == "bear" and o["extra"]["strike"] == 25500 and o["label"] == "premium stop" and o["out"] == "11:20 AM"
+    assert o["symbol"] == "NIFTY" and o["side"] == "PE" and o["extra"]["strike"] == 25600 and o["label"] == "stop (NIFTY)" and o["out"] == "11:20 AM"
     assert why.closed_today("2026-11-10") == []
 
 
@@ -155,9 +158,9 @@ def test_evidence_for_options_and_the_ai_note_title(cfg):
     seed_books()
     rows = {t["book"]: t for t in why.closed_today(DAY)}
     ev = [e["text"] for e in why.evidence(rows["options"], DAY, cfg)]
-    assert ev[0] == ("options spread: bear bias, score 2, sold 25,500 CE; credit 60.0, bought back at 92.0; ended: premium stop at 11:20 AM; net -2,450; "
-                     "spot 25,400 -> 25,620")
-    assert ev[1] == "NIFTY closed +2.40% today" and len(ev) == 2                               # no stock lines for an index spread
+    assert ev[0] == ("options NIFTY range breakout, entry 1: range 25420.0-25500.0, NIFTY 25400.0 closed below it, bought 25,600 PE at 120.0, sold at 88.0; "
+                     "ended: stop (NIFTY) at 11:20 AM; net -2,450; NIFTY 25,400 -> 25,620; target 25,330, stop 25,435")
+    assert ev[1] == "NIFTY closed +2.40% today" and len(ev) == 2                               # no stock lines for an index option
     with get_db() as conn:                                                                      # a filing with an AI note: the note's title stands in
         conn.execute("INSERT INTO ai_notes (created, day, kind, symbol, severity, title, text, data, prompt_version, source_key) VALUES (?, ?, 'filing', 'RT', 'high', "
                      "'Q2 loss widens', 'l', '{}', ?, '77')", (now_ist(), PREV, notes.PROMPT_V))
@@ -200,7 +203,7 @@ def test_run_night_writes_rows_and_the_evening_message_once(ollama, cfg):
     assert len(fake.sent) == 1
     text = fake.sent[0][1]
     assert text.startswith("🧾 <b>[AI] Today's exits, explained</b> · Tue 17 Nov") and "💰 <b>RT</b> · stop hit · −₹620\n   🤖 <i>AI ·</i> <i>likely cause:" in text
-    assert "🧩 <b>NIFTY</b> · premium stop · −₹2,450" in text and "<b>FT</b>" not in text and "GAP" not in text and "no action taken" in text
+    assert "🧩 <b>NIFTY</b> · stop (NIFTY) · −₹2,450" in text and "<b>FT</b>" not in text and "GAP" not in text and "no action taken" in text
     assert no_brokers(text)
     assert why.run_night(cfg, NIGHT, Notifier(cfg.alerts, fake)) == {"skip": f"nothing closed or moved on {DAY}"} and len(fake.sent) == 1
     assert why.run_night(cfg, datetime(2026, 11, 10, 21, 0, tzinfo=IST))["skip"].startswith("nothing closed")
@@ -246,8 +249,8 @@ def test_attach_on_the_trade_tables(ollama, cfg):
     s = real.summary(cfg)
     by = {t["id"]: t for t in s["trades"]}
     assert by[ids["real"]]["ai_why"]["text"].startswith("likely cause:") and by[ids["old"]]["ai_why"] is None
-    from backend.options import book as obook
-    assert obook.trades(5)[0]["id"] == ids["options"] and obook._ai_why(obook.trades(5))[0]["ai_why"]["text"].startswith("likely cause:")
+    rows = rb.trades_view("all", 3650)["rows"]
+    assert rows[0]["id"] == ids["options"] and rows[0]["ai_why"]["text"].startswith("likely cause:")
 
 
 def test_evening_message_text():

@@ -542,6 +542,7 @@ def test_attention_items(ollama, cfg, monkeypatch):
 def test_scheduler_tick_records_its_duration(monkeypatch, cfg):
     from backend.alerts import jobs
     guard.record_tick(0)
+    cfg.options.enabled = False                       # 🧩 the NIFTY range breakout's own minute tick is not under test here
     sch = jobs.Scheduler(St(cfg), notifier_factory=lambda c: type("N", (), {"send": lambda *a, **k: False, "system": lambda *a, **k: None, "hold": None})())
     monkeypatch.setattr(jobs, "due_jobs", lambda *a, **k: [])
     assert sch.tick(at("12:00")) == []

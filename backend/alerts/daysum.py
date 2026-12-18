@@ -5,7 +5,7 @@ tables, never Kite, and a part that fails is left out (the others still go).
   real_part(config, day)      💰 value (live where the stop watch saw it), today's P&L, stops hit, failed orders,
                                  tomorrow's BUYs / EXITs once the evening has planned them
   paper_parts(config, day)    📝 per account: value, today's P&L once marked (the evening job), stops hit
-  options_part(config, day)   🧩 the options_days row of `day` (written at 3:35 PM): equity, P&L, trades, result
+  options_part(config, day)   🧩 the NIFTY range breakout on `day`: P&L, entries, how it ended, the net since the start
   ai_part(config, day)        🤖 tonight's AI work, or what last night's run made (notes, suggestions, ratings)
   kronos_part(config, day)    📈 the candle model on the Real positions: today's 9:20 AM reads right a of b, the
                                  Real · daily scorecard (numbers only; backend/market/real_reads.day_line)
@@ -76,16 +76,17 @@ def paper_parts(config: AppConfig, day: str) -> list[dict]:
 
 
 def options_part(config: AppConfig, day: str) -> Optional[dict]:
-    """🧩 {tag, value, today, trades, result} from the options_days row of `day`; None without one."""
-    from backend.options import book as obook
-    with get_db() as conn:
-        r = conn.execute("SELECT payload FROM options_days WHERE day = ?", (day,)).fetchone()
-    if not r:
+    """🧩 {tag, value (net since the start), today, trades, result} of the NIFTY range breakout on `day`; None without a
+    day row (the strategy did not look that day)."""
+    from backend.options import rangebrk as rb
+    d = rb.day_row(day)
+    if not d or not (d.get("entries") or d.get("no_trade") or d.get("done")):
         return None
-    row = json.loads(r[0])
-    n = row.get("trades") or 0
-    return {"tag": obook.TAG, "value": row.get("equity"), "today": row.get("pnl") or 0.0, "trades": n,     # the afternoon pair = 1 trade
-            "result": row.get("result") if n else row.get("why"), "afternoon": "afternoon" in (row.get("kinds") or [])}
+    p = rb.day_pnl(day)
+    ts = rb.trades("day = ?", (day,))
+    result = " · ".join(f"{t['side']} {rb.WHY.get(t.get('why'), 'open')}" for t in ts) if ts else d.get("no_trade")
+    run = rb.net_by_day()
+    return {"tag": rb.TAG, "value": run[-1][1] if run else 0.0, "today": p["net"], "trades": p["trades"], "result": result}
 
 
 def ai_part(config: AppConfig, day: str) -> Optional[dict]:

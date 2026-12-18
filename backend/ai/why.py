@@ -1,7 +1,7 @@
 """🤖 Trade "why" notes (PR 3 · B): one line, "likely cause: …", under every trade closed today (Real, Paper,
 Options) and under every held name that gapped more than 1% or hit a stop. Code assembles the evidence (the trade
 row: entry, exit, how it ended, P&L; the stock's day move; the industry's average move when the universe table knows
-the industry; NIFTY's move; the filings and deals of the last 3 days; for options the bias, the score and the exit
+the industry; NIFTY's move; the filings and deals of the last 3 days; for options the range, the entry close and the exit
 time), the model writes the one line (≤ 180 chars, numbers only from the evidence, no broker name), code keeps it as
 an `ai_notes` row of kind "why" (severity info) and sends ONE evening message "🧾 Today's exits, explained" when at
 least one trade closed (key {day}|ai-why). The model explains; it never grades a rule or proposes a change.
@@ -71,14 +71,13 @@ def closed_today(day: str) -> list[dict]:
     for t in _rows("paper_trades"):
         if t.get("out") == day:
             out.append(_cash(t, "paper"))
-    for t in _rows("options_trades", " WHERE day = ?", (day,)):
-        leg = t.get("bought") or t.get("sold") or {}            # a buy row, or a credit-spread row of before
-        buy = bool(t.get("bought"))
-        out.append({"book": "options", "key": f"options:{t['id']}", "symbol": "NIFTY", "side": t.get("bias"), "qty": t.get("qty"),
-                    "entry": t.get("entry") if buy else t.get("credit"), "exit": t.get("exit") if buy else t.get("cost"), "net": t.get("net"), "why": t.get("why"), "label": t.get("label") or t.get("why"),
-                    "in": t.get("in"), "out": t.get("out"), "days": 0, "stop": None,
-                    "extra": {"bias": t.get("bias"), "score": t.get("score"), "strike": leg.get("strike"), "type": leg.get("type"), "buy": buy,
-                              "spot_in": t.get("spot_in"), "spot_out": t.get("spot_out"), "chain_line": t.get("chain_line"), "be_t": t.get("be_t")}})
+    from backend.options import rangebrk as rb
+    for t in rb.trades("day = ? AND state = 'closed'", (day,)):                    # 🧩 the NIFTY range breakout
+        out.append({"book": "options", "key": f"options:{t['id']}", "symbol": "NIFTY", "side": t["side"], "qty": t.get("qty"),
+                    "entry": t.get("entry_px"), "exit": t.get("exit_px"), "net": t.get("net"), "why": t.get("why"), "label": rb.WHY.get(t.get("why"), t.get("why")),
+                    "in": t.get("entry_t"), "out": t.get("exit_t"), "days": 0, "stop": None,
+                    "extra": {"strike": t.get("strike"), "type": t["side"], "buy": True, "n": t["n"], "spot_in": t.get("nifty_in"), "spot_out": t.get("nifty_out"),
+                              "range": t.get("range"), "target_lvl": t.get("target_lvl"), "stop_lvl": t.get("stop_lvl")}})
     return out
 
 
@@ -201,12 +200,12 @@ def _recent_filings(symbol: str, day: str) -> list[dict]:
 def _trade_line(t: dict) -> str:
     if t["book"] == "options":
         x = t["extra"]
-        head = (f"options buy: {x.get('bias')} bias, score {x.get('score')}, bought {x.get('strike'):,.0f} {x.get('type')} at {t['entry']}, sold at {t['exit']}"
-                if x.get("buy") else f"options spread: {x.get('bias')} bias, score {x.get('score')}, sold {x.get('strike'):,.0f} {x.get('type')}; credit {t['entry']}, "
-                f"bought back at {t['exit']}")
-        return (f"{head}; ended: {t['label']} at {t['out']}; net {t['net']:+,.0f}"
-                + (f"; spot {x['spot_in']:,.0f} -> {x['spot_out']:,.0f}" if x.get("spot_in") and x.get("spot_out") else "")
-                + (f"; {'stop at cost / trailing' if x.get('buy') else 'breakeven stop active'} since {x['be_t']}" if x.get("be_t") else ""))
+        rng = x.get("range") or {}
+        head = (f"options NIFTY range breakout, entry {x.get('n')}: range {rng.get('low')}-{rng.get('high')}, NIFTY {x.get('spot_in')} closed "
+                f"{'above' if x.get('type') == 'CE' else 'below'} it, bought {x.get('strike') or 0:,.0f} {x.get('type')} at {t['entry']}, sold at {t['exit']}")
+        return (f"{head}; ended: {t['label']} at {t['out']}; net {(t['net'] or 0):+,.0f}"
+                + (f"; NIFTY {x['spot_in']:,.0f} -> {x['spot_out']:,.0f}" if x.get("spot_in") and x.get("spot_out") else "")
+                + (f"; target {x['target_lvl']:,.0f}, stop {x['stop_lvl']:,.0f}" if x.get("target_lvl") and x.get("stop_lvl") else ""))
     if t["book"] == "held":
         return f"held name; today: {t['label']}"
     side = f" {t['side']}" if t.get("side") and t["side"] != "long" else ""

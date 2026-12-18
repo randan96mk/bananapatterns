@@ -371,9 +371,9 @@ CREATE TABLE IF NOT EXISTS futures_trades (id INTEGER PRIMARY KEY AUTOINCREMENT,
 CREATE TABLE IF NOT EXISTS futures_equity (account TEXT NOT NULL, day TEXT NOT NULL, equity REAL NOT NULL, gross REAL NOT NULL,
                                            nifty REAL, PRIMARY KEY (account, day));
 
--- 🧩 The NIFTY options book (backend/options): the weekly contracts per day (history kept: the latest as_of wins), the
--- option-chain snapshots (9:30, every 5 min in the bias window, every minute while a position is open, 15:30), one row
--- per trading day, the closed trades, the book state, the equity per day. Nothing here is ever deleted.
+-- 🧩 NIFTY options helpers (backend/options): the weekly contracts per day (history kept: the latest as_of wins) and the
+-- option-chain snapshots (one at each range-breakout entry; older rows move to data/archive.db weekly). The old options
+-- book's tables (options_days / _trades / _state / _equity) moved whole to data/archive.db (archive.migrate_options_book).
 CREATE TABLE IF NOT EXISTS options_contracts (
     as_of TEXT NOT NULL, expiry TEXT NOT NULL, strike REAL NOT NULL, type TEXT NOT NULL, token INTEGER NOT NULL,
     tradingsymbol TEXT NOT NULL, lot_size INTEGER NOT NULL, PRIMARY KEY (as_of, tradingsymbol));
@@ -381,10 +381,13 @@ CREATE TABLE IF NOT EXISTS options_chain_snap (
     id INTEGER PRIMARY KEY AUTOINCREMENT, ts TEXT NOT NULL, day TEXT NOT NULL, kind TEXT NOT NULL, expiry TEXT NOT NULL,
     strike REAL NOT NULL, type TEXT NOT NULL, ltp REAL, bid REAL, ask REAL, oi INTEGER, iv REAL, delta REAL, spot REAL);
 CREATE INDEX IF NOT EXISTS idx_opt_snap_day ON options_chain_snap(day, kind);
-CREATE TABLE IF NOT EXISTS options_days (day TEXT PRIMARY KEY, payload TEXT NOT NULL);
-CREATE TABLE IF NOT EXISTS options_trades (id INTEGER PRIMARY KEY AUTOINCREMENT, day TEXT NOT NULL, payload TEXT NOT NULL);
-CREATE TABLE IF NOT EXISTS options_state (id INTEGER PRIMARY KEY, payload TEXT NOT NULL);
-CREATE TABLE IF NOT EXISTS options_equity (day TEXT PRIMARY KEY, equity REAL NOT NULL, gross REAL NOT NULL, nifty REAL);
+-- 🧩 NIFTY range breakout (backend/options/rangebrk.py): one row per trading day (its range, the edit history, the
+-- candles seen, the alerts) and one row per entry (paper / real, open / closed). Never deleted.
+CREATE TABLE IF NOT EXISTS nrange_days (day TEXT PRIMARY KEY, payload TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS nrange_trades (
+    id INTEGER PRIMARY KEY AUTOINCREMENT, day TEXT NOT NULL, n INTEGER NOT NULL, mode TEXT NOT NULL,
+    state TEXT NOT NULL CHECK(state IN ('open', 'closed')), payload TEXT NOT NULL);
+CREATE INDEX IF NOT EXISTS idx_nrange_trades_day ON nrange_trades(day);
 
 -- 💡 Tips (backend/tips): a Telegram channel's posts (every one, with its kind), the hints decoded from them, the quotes
 -- sampled while a hint is open or waiting (thinned to one a minute after it closes), the Tips paper book's fills and its
@@ -674,6 +677,7 @@ def init_db(path: Optional[str] = None) -> None:
             print(f"Removed {n} guard position(s) that came from Kite holdings (the app no longer reads them)")
     from backend.database import archive                # ₿ once: the removed v2 scalper's tables move to data/archive.db
     archive.migrate_scalp2(p)
+    archive.migrate_options_book(p)                     # 🧩 once: the old options book's tables move to data/archive.db
     if dropped:                                         # give the ~400 MB of 5-minute candles back to the disk
         conn = sqlite3.connect(str(p), timeout=30, isolation_level=None)
         try:

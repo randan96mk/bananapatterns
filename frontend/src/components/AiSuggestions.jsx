@@ -16,7 +16,7 @@ const SUB = {                                                      // what the r
   skip: (s) => `${BOOK[s.book] || 'the'} plan${s.value ? ` · ≈ ${inr(s.value)}` : ''}`,
   exit: (s) => `held in ${BOOK[s.book] || 'a book'}${s.value ? ` · ≈ ${inr(s.value)}` : ''}`,
   flag: (s) => `${BOOK[s.book] || 'the'} plan${s.value ? ` · ≈ ${inr(s.value)}` : ''} · the 9:00 dry run`,
-  hold_options: () => 'Options · the day\'s entry window',
+  hold_options: () => 'Options · the old book (retired)',
 };
 const CONF = { high: 'w', medium: '', low: '' };
 const wday = (d) => (d ? new Date(`${d}T00:00:00`).toLocaleDateString('en-IN', { weekday: 'short' }) : '');

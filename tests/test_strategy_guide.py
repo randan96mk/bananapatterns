@@ -10,7 +10,7 @@ GUIDE = ROOT / "frontend" / "src" / "components" / "StrategyGuide.jsx"
 # key -> the strategy's main module (the guide block's id is guide-<key>)
 STRATEGIES = {
     "breakout": "backend/engine/trend_breakout.py",
-    "options": "backend/options/book.py",
+    "options": "backend/options/rangebrk.py",
     "pebuy": "backend/crypto/pebuy.py",
     "strangle": "backend/crypto/strangle.py",
     "goldbrk": "backend/crypto/goldbrk.py",
@@ -37,7 +37,7 @@ def test_no_guide_block_without_a_registered_strategy():
 def test_the_how_it_works_links_point_at_blocks():
     src = ROOT / "frontend" / "src" / "components"
     for f, key in (("StrangleSellerPage.jsx", "strangle"), ("PeBuyerPage.jsx", "pebuy"), ("GoldBreakoutPage.jsx", "goldbrk"),
-                   ("DailySellerPage.jsx", "dailysell")):
+                   ("DailySellerPage.jsx", "dailysell"), ("OptionsPage.jsx", "options")):
         assert f'GuideLink id="guide-{key}"' in (src / f).read_text(encoding="utf-8")
 
 
@@ -57,3 +57,4 @@ def test_guide_endpoint_has_every_strategy():
     assert set(d) == set(STRATEGIES)
     assert d["strangle"]["rules"]["premium_cap"] > 0 and d["pebuy"]["rules"]["size"] > 0
     assert d["goldbrk"]["rules"]["r_cap"] > 0 and d["goldbrk"]["split"] == {"a": 500, "b": 500} and d["dailysell"]["rules"]["target_delta"] > 0
+    assert d["options"]["rules"]["delta"] == 0.7 and d["options"]["rules"]["stop_pts"] == 35.0 and d["options"]["switches"]["real"] is False

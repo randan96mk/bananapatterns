@@ -83,11 +83,13 @@ def jobs(config: AppConfig, now: datetime, scheduler=None, kite: bool = False) -
             r.stop_check_min, True)
         add("real_send", "🚀", "Real orders sent", "the planned EXITs, then BUYs → the webhook", _next_at(now, _hm(r.send_time)),
             None, True)
-    try:                                                   # 🧩 the options book: one tick a minute
-        from backend.options import book as obook
-        if obook.active(config):
-            add("options_tick", "🧩", "Options book", "every minute 9:15-15:40 · range 9:30, bias on 5-minute closes, exits, the 3:35 PM day row",
-                _next_every(now, time(9, 15), time(15, 41), 1, getattr(sch, "last_options_tick", None)), 1)
+    try:                                                   # 🧩 NIFTY range breakout: every scheduler pass
+        from backend.options import rangebrk as rb
+        if rb.active(config):
+            c = config.options
+            add("options_tick", "🧩", "NIFTY range breakout", f"{_ampm(c.alert_at)} range alert · {c.candle_min}-min closes from {_ampm(c.watch_from)} · "
+                f"exits on live quotes · {_ampm(c.range_at)} tomorrow's range",
+                _next_every(now, time(9, 0), time(15, 41), 1, getattr(sch, "last_options_tick", None)), 1)
     except Exception:
         pass
     if a.intraday:

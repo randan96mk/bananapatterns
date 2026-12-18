@@ -1272,3 +1272,10 @@ body.btc-full-open { overflow: hidden; }
 @media (min-width: 761px) and (max-width: 1279px) {
   .rd .hdelta .hd-row { grid-template-columns: 170px minmax(0, 1fr) 96px; }
 }
+/* 🧩 NIFTY range breakout (OptionsPage.jsx): the title row, the range card's history, today's log */
+.rd.pe.or .or-top { display: flex; flex-wrap: wrap; gap: 8px 12px; align-items: center; justify-content: space-between; min-width: 0; }
+.rd.pe.or .or-h2 { font-size: 15px; margin: 4px 0 0; font-weight: 650; overflow-wrap: anywhere; }
+.rd.pe.or .or-in { width: 100px; }
+.rd.pe.or .or-hist { display: flex; flex-direction: column; gap: 2px; font-size: 11.5px; overflow-wrap: anywhere; }
+.rd.pe.or .or-log > summary { padding: 6px 14px; cursor: pointer; }
+

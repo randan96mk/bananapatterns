@@ -1,10 +1,10 @@
 """Telegram tidy, the parts outside Tips (B1–B7): the Kite login reminder's two deadlines, the 8:50 plan riding in the
 9:00 AM brief as one message, the 3:15 PM check's wording (tests/test_intraday.py), the 3:40 PM day summary without the
 unmarked paper line and the full one at 6:35 PM, the exits-explained guard against a line that only repeats the header,
-the three-line options entry message (tests/test_options_alerts.py) and the options VWAP stop's two settings."""
+(the old options book's entry message and VWAP stop went with the book; the NIFTY range breakout is
+tests/test_options_rangebrk.py)."""
 
 from datetime import datetime
-from types import SimpleNamespace
 
 import pytest
 
@@ -15,8 +15,6 @@ from backend.alerts.dispatch import Notifier
 from backend.alerts.jobs import Scheduler, due_jobs
 from backend.config import IST, AIConfig, AlertsConfig, AppConfig
 from backend.engine import schedule as sched
-from backend.options import bias as bs
-from backend.options import book as obook
 from tests.test_alerts import FakeTG
 from tests.test_day_summary import FULL
 from tests.test_login import LoginState
@@ -176,38 +174,3 @@ def test_why_prompt_asks_for_the_fact_not_in_the_header():
     t = {"symbol": "RT", "book": "real", "label": "stop hit", "net": -620.0}
     p = why.prompt(t, [])
     assert 'already sees this line: "RT · stop hit · real net -620"' in p and "NOT already in that line" in p and why.PROMPT_V == "why-v2"
-
-
-# --- B7 the options VWAP stop -----------------------------------------------------------------------------------------------------------
-
-def rule(closes=2, margin=10.0):
-    return SimpleNamespace(vwap_stop_closes=closes, vwap_stop_margin_pts=margin)
-
-
-def test_vwap_stop_closes_and_margin():
-    o = {"bias": bs.BULLISH}
-    assert obook.vwap_stop_fires(o, rule(), 25995.0, 26000.0) is False            # one close 5 pts under: no stop
-    assert obook.vwap_stop_fires(o, rule(), 25996.0, 26000.0) is True             # the second in a row: stop
-    o = {"bias": bs.BULLISH}
-    assert obook.vwap_stop_fires(o, rule(), 25988.0, 26000.0) is True             # one close 12 pts under: stop
-    o = {"bias": bs.BULLISH}
-    assert obook.vwap_stop_fires(o, rule(), 25995.0, 26000.0) is False
-    assert obook.vwap_stop_fires(o, rule(), 26005.0, 26000.0) is False and o["vwap_through"] == 0   # back over: the count restarts
-    assert obook.vwap_stop_fires(o, rule(), 25995.0, 26000.0) is False
-    o = {"bias": bs.BEARISH}
-    assert obook.vwap_stop_fires(o, rule(), 26012.0, 26000.0) is True             # bearish: a close over VWAP
-    o = {"bias": bs.BULLISH}
-    assert obook.vwap_stop_fires(o, rule(1, 0.0), 25999.5, 26000.0) is True       # margin 0 + closes 1 = the old rule
-    assert obook.vwap_stop_fires({"bias": bs.BULLISH}, rule(1, 0.0), 26001.0, 26000.0) is False
-
-
-def test_vwap_stop_settings_and_text(cfg):
-    assert cfg.options.vwap_stop_closes == 2 and cfg.options.vwap_stop_margin_pts == 10.0
-    assert obook.vwap_rule_text(cfg.options) == "2 5-minute closes back through VWAP in a row, or one 10 pts through"
-    assert obook.vwap_rule_text(rule(1, 0.0)) == "a 5-minute close back through VWAP"
-    assert cfg.update_section("options", {"vwap_stop_closes": 3})["vwap_stop_closes"] == 3
-    with pytest.raises(ValueError):
-        cfg.update_section("options", {"vwap_stop_closes": 0})
-    with pytest.raises(ValueError):
-        cfg.update_section("options", {"vwap_stop_margin_pts": -1})
-    assert cfg.options.vwap_stop_closes == 3 and cfg.options.vwap_stop_margin_pts == 10.0

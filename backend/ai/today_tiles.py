@@ -14,7 +14,6 @@ A row: {b, n, icon, v: [{t, c}], tag: {t, c}, s, s_ai, ai, dim} · a step: {kind
 {kind: "spark", pts, c}. A tile whose live list is empty shows the last session's rows instead (`last: true`, greyed,
 the date in the header); only with no last session either does it keep its empty line (a fresh install)."""
 
-import json
 import os
 from datetime import date, datetime, time, timedelta
 from typing import Callable, Optional
@@ -555,23 +554,16 @@ def _paper_rows(config: AppConfig, day: str, value_first: bool = False) -> list:
 
 
 def _options_today(config: AppConfig, now: datetime) -> Optional[dict]:
-    """{pnl, trades, text} of the options book today (its own stored state; no chain or quote call)."""
-    from backend.options import book as obook
-    st = obook._state()
-    if not st:
+    """{pnl, trades, open, text} of the NIFTY range breakout today (its own stored rows; no chain or quote call)."""
+    from backend.options import rangebrk as rb
+    if not rb.has_book():
         return None
     day = now.date().isoformat()
-    d = st.get("day") or {}
-    if d.get("date") != day:
-        with get_db() as conn:
-            r = conn.execute("SELECT payload FROM options_days WHERE day = ?", (day,)).fetchone()
-        if r:
-            x = json.loads(r[0])
-            return {"pnl": x.get("pnl") or 0.0, "trades": x.get("trades") or 0, "text": x.get("result") if x.get("trades") else x.get("why")}
-        return {"pnl": None, "trades": 0, "text": None}
-    o = st.get("open")
-    pnl = round(float(d.get("realised") or 0.0) + (obook._open_pnl(o) if o else 0.0), 2)
-    return {"pnl": pnl, "trades": d.get("trades") or 0, "open": bool(o), "text": d.get("why") or d.get("status")}
+    d = rb.day_row(day) or {}
+    p = rb.day_pnl(day)
+    rng = d.get("range") or {}
+    text = d.get("no_trade") or (f"range {rb.num(rng.get('low'))}–{rb.num(rng.get('high'))}" if rng.get("high") else None)
+    return {"pnl": p["net"] if p["trades"] else None, "trades": p["trades"], "open": p["open"], "text": text}
 
 
 def _options_row(config: AppConfig, now: datetime, live: bool) -> Optional[dict]:
@@ -761,8 +753,10 @@ def _premarket(config: AppConfig, now: datetime) -> dict:
     tb = _safe(_tips_yday_row, None, config, now, yday)
     if tb:
         rows.append(tb)
-    if _safe(lambda: __import__("backend.options.book", fromlist=["has_account"]).has_account(), False):
-        rows.append(row("", [(f"next look {ampm(config.options.window_start)}", "")], f"the 9:15–9:30 range decides · bias from {ampm(config.options.window_start)}",
+    nr = _safe(lambda: __import__("backend.options.rangebrk", fromlist=["day_row"]).day_row(day), None)
+    if nr and (nr.get("range") or {}).get("high"):
+        g = nr["range"]
+        rows.append(row("", [(f"range {g['low']:,.0f}–{g['high']:,.0f}", "")], f"watching 3-min closes from {ampm(config.options.watch_from)}",
                         b="Options", icon="🧩"))
     risk = _safe(open_risk, None, st)
     t3 = {"key": "books", "title": "Books · yesterday close", "meta": f"open risk {_inr(risk)} at the stops" if risk is not None else _day_label(yday),

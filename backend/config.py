@@ -303,7 +303,7 @@ class AlertsConfig:
     deal_min_cr: float = 5.0               # net bulk / block value (₹ crore) a fund must trade to count
     # 🌙 one close-of-day message across the books (Real, Paper, Options, the AI)
     day_summary: bool = True               # the day summary on trading days (replaces the options day line)
-    day_summary_time: str = "15:40"        # after the options book's 3:35 PM summary row
+    day_summary_time: str = "15:40"        # after the options time exit (3:10 PM) and the close
     day_summary_final: bool = True         # the full summary 5 min after the evening job (6:35 PM) once paper is marked
 
 
@@ -404,62 +404,64 @@ def check_ai_times(sec: "AIConfig") -> None:
             raise ValueError(f"time {getattr(sec, f)!r} must be HH:MM")
 
 
-OPTIONS_TIMES = ("window_start", "time_exit")
+OPTIONS_TIMES = ("range_at", "alert_at", "watch_from", "last_entry", "time_exit")
+OPTIONS_CANDLES = (1, 3, 5, 15)
 
 
 def check_options_times(sec: "OptionsConfig") -> None:
-    """🧩 The options book's clock keys are HH:MM (24-hour inside; the pages show them 12-hour); the VWAP stop's closes
-    at least 1, its margin at least 0; the exit percentages and points 0 or more."""
-    if int(sec.vwap_stop_closes) < 1:
-        raise ValueError("vwap_stop_closes must be at least 1")
-    if float(sec.vwap_stop_margin_pts) < 0:
-        raise ValueError("vwap_stop_margin_pts must be 0 or more")
-    for f in ("stop_pct", "be_after_pct", "trail_pts", "target_pct", "time_stop_min", "time_stop_gain_pct", "hedge_points"):
-        if float(getattr(sec, f)) < 0:
-            raise ValueError(f"{f} must be 0 or more")
+    """🧩 NIFTY range breakout: the clock keys are HH:MM (24-hour inside; the page shows them 12-hour), watch from <
+    last entry < time exit; the candle 1 / 3 / 5 / 15 minutes; the points above 0; delta 0.05-0.95; lots and entries a
+    day 1 or more; the trading days five switches (Mon-Fri); the sanity check 0.5-10 %."""
     for f in OPTIONS_TIMES:
         h, _, m = str(getattr(sec, f)).partition(":")
         if not (h.isdigit() and m.isdigit() and 0 <= int(h) < 24 and 0 <= int(m) < 60):
             raise ValueError(f"{f} {getattr(sec, f)!r} must be HH:MM")
-
-
-# 🧩 the exit keys whose meaning changed with the switch from credit spreads to option buying: a config saved before it
-# gets these defaults once (load_config, migrated.options_buy); the removed spread keys are simply ignored on load
-OPTIONS_BUY_RESET = ("stop_pct", "be_after_pct", "target_pct", "hedge_points")
+    hm = lambda s: tuple(int(x) for x in str(s).split(":"))
+    if not hm(sec.watch_from) < hm(sec.last_entry) <= hm(sec.time_exit):
+        raise ValueError("watch from must be before the last new entry, and that no later than the time exit")
+    if int(sec.candle_min) not in OPTIONS_CANDLES:
+        raise ValueError(f"candle_min must be one of {', '.join(map(str, OPTIONS_CANDLES))}")
+    for f in ("stop_pts", "prem_stop_pts", "target_pts"):
+        if not float(getattr(sec, f)) > 0:
+            raise ValueError(f"{f} must be above 0")
+    if not 0.05 <= float(sec.delta) <= 0.95:
+        raise ValueError("delta must be between 0.05 and 0.95")
+    if int(sec.lots) < 1 or int(sec.entries_day) < 1:
+        raise ValueError("lots and entries a day must be at least 1")
+    if str(sec.expiry) not in ("near", "next"):
+        raise ValueError("expiry must be near or next")
+    if not (isinstance(sec.days, list) and len(sec.days) == 5):
+        raise ValueError("days must be five switches, Mon-Fri")
+    if not 0.5 <= float(sec.sanity_pct) <= 10:
+        raise ValueError("sanity_pct must be between 0.5 and 10")
 
 
 @dataclass
 class OptionsConfig:
-    """🧩 NIFTY weekly options book (paper only): directional option BUYING on the opening-range bias, confirmed by the
-    option chain: bullish = buy the ATM CE, bearish = buy the ATM PE (the hedge switch also sells one further out). The
-    Real switch exists but cannot be turned on (no webhook yet: the API answers 400 "not wired")."""
-    capital: float = 300000.0              # the options book's own capital (deposits like the other books)
-    capital_per_lot: float = 150000.0      # size: 1 lot per this much capital ...
-    max_lots: int = 2                      # ... at most this many lots
-    hedge: bool = False                    # off = a plain buy; on = also SELL the same type hedge_points further out
-    hedge_points: int = 200                # the sold hedge this many points further out of the money
-    stop_pct: float = 25.0                 # stop when the premium (hedge on: the pair's value) falls this % under the entry
-    be_after_pct: float = 25.0             # at +this % the stop moves to cost, then trails ...
-    trail_pts: float = 20.0                # ... this many premium points under the highest value seen
-    target_pct: float = 50.0               # target: the premium (the pair's value) up this % over the entry
-    time_stop_min: int = 30                # time stop: not up time_stop_gain_pct % within this many minutes -> exit
-    time_stop_gain_pct: float = 10.0
-    vwap_exit: bool = True                 # the VWAP exit: 5-minute closes back through VWAP against the bias close it ...
-    vwap_stop_closes: int = 2              # ... this many in a row (1 = the first close through) ...
-    vwap_stop_margin_pts: float = 10.0     # ... or one close through it by at least this many NIFTY points (0 = off)
-    time_exit: str = "15:10"               # the time exit (a hard exit at 15:20 if it failed; nothing is held overnight)
-    window_start: str = "09:45"            # the bias is looked for on 5-minute closes from here until time_exit
-    max_trades_day: int = 3                # trades a day at most (re-entries count)
-    reentry_same_bias: bool = True         # after a stop: once per bias, the SAME bias again on a close back over range + VWAP
-    daily_loss_pct: float = 1.5            # no new entries once the day's realised + open loss reaches this % of capital
-    vix_half: float = 20.0                 # India VIX over this halves the size (1 lot at least)
-    pcr_bull: float = 1.1                  # chain score: PCR over this confirms a bullish bias ...
-    pcr_bear: float = 0.9                  # ... under this a bearish one (over 1.5 / under 0.6 = crowded, size halves)
-    max_gap_pct: float = 1.0               # no entry when the open gapped more than this % from the previous close
-    event_days: str = ""                   # comma-separated ISO dates with no entries (RBI policy, budget, ...)
-    paper: bool = True                     # the paper book runs
-    real: bool = False                     # the Real switch: cannot be set (no webhook yet)
-    enabled: bool = True                   # the enable switch (off: no new entries; an open position still exits)
+    """🧩 NIFTY range breakout (backend/options/rangebrk.py): yesterday's NIFTY high / low (saved at range_at) is today's
+    range; a closed candle_min NIFTY candle above it buys the CE, below it the PE (delta closest to `delta`, nearest
+    weekly expiry), out at target_pts / stop_pts NIFTY points, prem_stop_pts premium points or time_exit. A second entry
+    only after a stop and a close back inside the range. Paper only: the Real switch is not wired yet (400)."""
+    range_at: str = "15:20"                # the day's NIFTY high / low saved as the next trading day's range (auto)
+    alert_at: str = "09:15"                # the morning Telegram range alert (Keep / Edit high / Edit low / Skip today)
+    watch_from: str = "09:25"              # closed candles are checked from here ...
+    candle_min: int = 3                    # ... this many minutes each (closes only, never the wicks)
+    last_entry: str = "14:30"              # no new entry after this candle close
+    delta: float = 0.70                    # the strike whose delta is closest to this (CE) / minus this (PE)
+    expiry: str = "near"                   # near = the nearest weekly expiry · next = the one after
+    lots: int = 1                          # lots per entry (the lot size comes from the NFO dump)
+    entries_day: int = 2                   # entries a day; the 2nd only after a stop and a close back inside the range
+    stop_pts: float = 35.0                 # stop: NIFTY this many points against, from the entry candle's close
+    prem_stop_pts: float = 40.0            # premium stop: the option this many points under the price paid
+    target_pts: float = 70.0               # target: NIFTY this many points in favour, from the entry candle's close
+    time_exit: str = "15:10"               # anything open closes here (nothing is held overnight)
+    days: list = field(default_factory=lambda: [True, True, True, True, True])   # Mon-Fri switches (NSE holidays: never)
+    sanity_pct: float = 3.0                # a range edit: low < high, each within this % of the current NIFTY
+    enabled: bool = True                   # off: no new entries (an open position keeps its exits)
+    paper: bool = True                     # paper fills (ask in, bid out) — the default
+    real: bool = False                     # Kite orders: not wired yet, stays off (the API answers 400)
+    telegram: bool = True                  # the 9:15 range alert, entries, exits, no-trade days
+    kill: bool = False                     # closes an open position at once; no new entries while on
 
 
 @dataclass
@@ -730,7 +732,7 @@ class MaintenanceConfig:
 
 
 def check_maintenance(sec: "MaintenanceConfig") -> None:
-    """🧹 day is a weekday name, time HH:MM, archive_days at least 30 (the options replay reads up to 90 days)."""
+    """🧹 day is a weekday name, time HH:MM, archive_days at least 30."""
     if str(sec.day).lower() not in WEEKDAYS:
         raise ValueError(f"day must be one of {list(WEEKDAYS)}")
     sec.day = str(sec.day).lower()
@@ -1127,16 +1129,11 @@ def load_config(config: AppConfig | None = None) -> AppConfig:
                 screens.insert(screens.index("vcp") + 1, "flag")
                 set_setting(conn, "config.alerts", json.dumps(asdict(config.alerts)))
             set_setting(conn, "migrated.alerts_flag", "1")
-        if not get_setting(conn, "migrated.options_entries"):  # once: 🧩 more entries: the old default of 2 trades a day -> 3
-            if get_setting(conn, "config.options") and config.options.max_trades_day == 2:
-                config.options.max_trades_day = 3
+        if not get_setting(conn, "migrated.options_nrange"):     # once: 🧩 the NIFTY range breakout replaced the options book
+            raw = get_setting(conn, "config.options")
+            if raw:                                         # the old book's settings are kept (unread), the new rules start fresh
+                set_setting(conn, "config.options_old_book", raw)
+                config.options = OptionsConfig()
                 set_setting(conn, "config.options", json.dumps(asdict(config.options)))
-            set_setting(conn, "migrated.options_entries", "1")
-        if not get_setting(conn, "migrated.options_buy"):       # once: 🧩 option buying: the spread-era exit values go
-            if get_setting(conn, "config.options"):
-                fresh = OptionsConfig()
-                for k in OPTIONS_BUY_RESET:
-                    setattr(config.options, k, getattr(fresh, k))
-                set_setting(conn, "config.options", json.dumps(asdict(config.options)))
-            set_setting(conn, "migrated.options_buy", "1")
+            set_setting(conn, "migrated.options_nrange", "1")
     return config

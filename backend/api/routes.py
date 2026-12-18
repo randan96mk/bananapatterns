@@ -295,7 +295,7 @@ def put_config(section: str, values: dict):
     from dataclasses import asdict
     before = asdict(S().config.section(section))
     if section == "options" and _truthy(values.get("real")):
-        raise HTTPException(400, "not wired")             # the options Real switch: no webhook yet, stays off
+        raise HTTPException(400, "not wired yet")         # 🧩 the range breakout's Real switch: no Kite order path yet, stays off
     if section == "ai":                                    # 🤖 AI view: the locked switches and the bounds
         from backend.ai import view as ai_view
         try:
@@ -924,86 +924,114 @@ def health():
     return {"at": now_ist(), "checks": cs, "red": sum(not c["ok"] for c in cs), "amber": sum(c["warn"] and c["ok"] for c in cs)}
 
 
-# --- 🧩 the options book (paper only) ----------------------------------------------------------------------------
+# --- 🧩 NIFTY range breakout (paper; Real not wired yet) -------------------------------------------------------------
 
-class OptionsSettings(BaseModel):
-    paper: Optional[bool] = None
-    real: Optional[bool] = None
-    enabled: Optional[bool] = None
-    vwap_exit: Optional[bool] = None
-    reentry_same_bias: Optional[bool] = None          # 🧩 the same bias again after a stop
-    hedge: Optional[bool] = None                      # off = a plain buy; on = also sell one hedge_points further out
+class OptionsRange(BaseModel):
+    high: Optional[float] = None
+    low: Optional[float] = None
 
 
-class OptionsCapital(BaseModel):
-    capital: float
+class OptionsSwitch(BaseModel):
+    name: str
+    on: bool
+
+
+class OptionsRules(BaseModel):
+    values: Optional[dict] = None
+    reset: bool = False
+
+
+def _rb():
+    from backend.options import rangebrk as rb
+    return rb
 
 
 @router.get("/options")
 def options_summary():
-    """🧩 The options book: switches, today's timeline, guards, the premium at risk, cards, the open position, the bias steps, the chain,
-    the rules, recent days, trades, alerts."""
-    from backend.options import book as obook
-    st = S()
-    obook.start(st.config)                            # the page opened once: the book exists and ticks from now on
-    threading.Thread(target=obook.refresh_view, args=(st.config, st.client), name="options-view", daemon=True).start()
-    return obook.summary(st.config)
+    """🧩 The NIFTY range breakout tab: chips, today's range card, today's check, switches, the open position, the rules,
+    the day chart (stream topic "options"). Read-only: no Kite call."""
+    return _rb().state(S().config)
 
 
-@router.put("/options/settings")
-def options_settings(req: OptionsSettings):
-    """paper / enabled / vwap_exit / reentry_same_bias / hedge; real=true is refused (400 "not wired": no webhook yet)."""
-    from backend.options import book as obook
+@router.post("/options/range")
+def options_range(req: OptionsRange):
+    """Change the range's high and / or low (until the first entry; low < high, each within sanity_pct % of NIFTY). A
+    Telegram line follows. 400 with the reason when refused."""
+    rb, st = _rb(), S()
     try:
-        return obook.set_switches(S().config, **req.model_dump(exclude_none=True))
+        rb.set_range(st.config, high=req.high, low=req.low, source="web", client=st.client)
     except ValueError as exc:
         raise HTTPException(400, str(exc))
+    rb.send_soon(st.config)
+    return rb.state(st.config)
 
 
-@router.post("/options/kill")
-def options_kill(on: bool = True):
-    """The options kill switch: on, an open position is closed at once."""
-    from backend.options import book as obook
-    st = S()
-    return obook.set_killed(on, st.config, st.client)
-
-
-@router.post("/options/close")
-def options_close():
-    """Close the open position now (the page confirms first)."""
-    from backend.options import book as obook
-    st = S()
+@router.post("/options/range/reset")
+def options_range_reset():
+    """Back to the auto range (until the first entry)."""
+    rb, st = _rb(), S()
     try:
-        return obook.close_now(st.config, st.client)
+        rb.reset_range(st.config)
     except ValueError as exc:
         raise HTTPException(400, str(exc))
+    rb.send_soon(st.config)
+    return rb.state(st.config)
 
 
-@router.post("/options/hold")
-def options_hold():
-    """No new entries today (an open position keeps its exits)."""
-    from backend.options import book as obook
-    return obook.hold_today(S().config)
+@router.post("/options/skip")
+def options_skip(on: bool = True):
+    """⏸ Skip today (on) / undo (off): no entries on the range day; an open position keeps its exits."""
+    rb, st = _rb(), S()
+    rb.skip_today(st.config, on, "web")
+    return rb.state(st.config)
 
 
-@router.post("/options/capital")
-def options_capital(req: OptionsCapital):
-    """The options capital; after the start the change is money added / withdrawn."""
-    from backend.options import book as obook
-    if req.capital < 10_000:
-        raise HTTPException(422, "capital must be at least Rs 10,000")
+@router.put("/options/switch")
+def options_switch(req: OptionsSwitch):
+    """enabled / paper / telegram / kill (on closes an open position); real=true is refused (400 "not wired yet")."""
+    rb, st = _rb(), S()
     try:
-        return obook.set_capital(S().config, req.capital)
+        rb.set_switch(st.config, req.name, req.on, st.client)
     except ValueError as exc:
-        raise HTTPException(422, str(exc))
+        raise HTTPException(400, str(exc))
+    if req.name == "kill" and req.on:
+        rb.send_soon(st.config)                        # the exit line of a position the kill switch closed
+    return rb.state(st.config)
 
 
-@router.get("/options/asif")
-def options_asif(days: int = Query(60, ge=1, le=1000)):
-    """Report as if · exit rules: the closed option buys of the last `days` days replayed on their days' chain snapshots
-    under the saved rule, −25/+50 only, −30/+60 + VWAP and −20/+40 only (paper; VWAP exits kept at their real time, never invented)."""
-    from backend.options import asif
-    return asif.report(S().config, days)
+@router.put("/options/rules")
+def options_rules(req: OptionsRules):
+    """The rules (Save: from the next entry) or the defaults (reset). 400 with the reason when a value is refused."""
+    rb, st = _rb(), S()
+    try:
+        rb.save_rules(st.config, req.values, req.reset)
+    except ValueError as exc:
+        raise HTTPException(400, str(exc))
+    return rb.state(st.config)
+
+
+@router.post("/options/exit")
+def options_exit():
+    """Exit now (the page confirms first): the open position closes at the bid."""
+    rb, st = _rb(), S()
+    try:
+        rb.exit_now(st.config, st.client)
+    except ValueError as exc:
+        raise HTTPException(400, str(exc))
+    rb.send_soon(st.config)
+    return rb.state(st.config)
+
+
+@router.get("/options/trades")
+def options_trades(mode: str = "all", days: int = Query(30, ge=1, le=3650)):
+    """One row per entry (PAPER / REAL tag) and the no-trade days; All / Paper / Real totals."""
+    return _rb().trades_view(mode if mode in ("all", "paper", "real") else "all", days)
+
+
+@router.get("/options/export.csv")
+def options_export(mode: str = "all", days: int = Query(30, ge=1, le=3650)):
+    text, name = _rb().csv_text(mode if mode in ("all", "paper", "real") else "all", days)
+    return PlainTextResponse(text, media_type="text/csv; charset=utf-8", headers={"Content-Disposition": f'attachment; filename="{name}"'})
 
 
 # --- 🤖 the local AI (infrastructure: switches, server, models, queue, test) -----------------------------------------
@@ -3171,7 +3199,7 @@ def strategies_guide():
         "breakout": {"rules": asdict(c.breakout), "paper_variants": list(c.paper.variants),
                      "real": {k: getattr(c.real, k) for k in ("enabled", "variant", "send_time", "send_until", "max_buys_per_day", "max_order_pct",
                                                                "stop_check_min", "send_stop")}},
-        "options": asdict(c.options),
+        "options": __import__("backend.options.rangebrk", fromlist=["guide"]).guide(c),
         "pebuy": {"rules": pb.rules(), "switches": pb.switches(), "keys_ready": keys_ready, "updated": _cfg_updated("crypto_pe_config"),
                   "fee": {"pct": pb.OPT_FEE_PCT, "cap_pct": pb.OPT_FEE_CAP_PCT, "gst_pct": pb.GST_ON_FEES_PCT}},
         "strangle": {"rules": st.rules(), "switches": st.switches(), "keys_ready": keys_ready, "updated": _cfg_updated("crypto_strangle_config"),

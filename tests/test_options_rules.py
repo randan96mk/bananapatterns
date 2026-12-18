@@ -1,6 +1,6 @@
 """🧩 The options module's pure parts: contract selection from the NFO dump (two nearest expiries, the future, the daily
 cache, sessions to expiry), Black-Scholes IV / delta sanity, the bias rules on 1-minute bars, the chain reading (walls,
-PCR, OI change, the score line) and the strike selection (the Rs 20 floor, the wall rule, the hedge fallback)."""
+PCR, OI change, the score line) and the strike selection by delta (the NIFTY range breakout)."""
 
 import math
 from datetime import date, datetime, timedelta
@@ -13,7 +13,7 @@ from backend.options import bias as bs
 from backend.options import chain as ch
 from backend.options import greeks
 from backend.options import instruments as oi
-from tests.test_options_book import DAY, EXPIRY, LOT, NEXT, World, path
+from tests.options_world import DAY, EXPIRY, LOT, NEXT, World, path
 
 
 # --- contracts --------------------------------------------------------------------------------------------------------
@@ -141,7 +141,7 @@ def test_five_minute_close_and_the_bias_test():
 
 def rows_for(spot=25150.0, oi_fn=None, t="09:50", iv=0.12, sessions=5):
     """Chain rows around spot, priced by the fake world (IV / delta included)."""
-    from tests.test_options_book import oi_default
+    from tests.options_world import oi_default
     w = World(path({"09:15": spot}), oi_fn=oi_fn or oi_default, iv=iv)
     w.now = t
     oi.refresh(w, DAY)
@@ -195,23 +195,17 @@ def test_oi_change_score_lines_and_snapshots():
         assert conn.execute("SELECT COUNT(*) FROM options_chain_snap").fetchone()[0] == 150
 
 
-def test_pick_strikes_atm_buy_and_the_hedge():
-    """The bought leg: the ATM strike (nearest 50) of the CE on a bullish bias, the PE on a bearish one; the hedge (on):
-    the same type hedge_points further out; a strike not quoted is no trade with the reason."""
-    from backend.options import book
+def test_pick_the_strike_by_delta():
+    """The NIFTY range breakout's strike: the quoted row whose |delta| is closest to the target (0.70 CE: in the money,
+    below spot; -0.70 PE: above spot); a side with no quoted rows is None."""
+    from backend.options import rangebrk as rb
     q, w = rows_for()
-    assert ch.row(q["rows"], 25150.0, "CE")["type"] == "CE" and ch.row(q["rows"], 99000.0, "CE") is None
-    sel = book.pick_strikes("BULLISH", q["rows"], 25160.0, False, 200)
-    assert sel["ok"] and (sel["bought"]["strike"], sel["bought"]["type"]) == (25150.0, "CE") and sel["hedge"] is None
-    sel = book.pick_strikes("BEARISH", q["rows"], 25130.0, False, 200)
-    assert sel["ok"] and (sel["bought"]["strike"], sel["bought"]["type"]) == (25150.0, "PE")
-    sel = book.pick_strikes("BULLISH", q["rows"], 25150.0, True, 200)
-    assert sel["ok"] and (sel["hedge"]["strike"], sel["hedge"]["type"]) == (25350.0, "CE")
-    sel = book.pick_strikes("BEARISH", q["rows"], 25150.0, True, 200)
-    assert sel["ok"] and (sel["hedge"]["strike"], sel["hedge"]["type"]) == (24950.0, "PE")
-    sel = book.pick_strikes("BULLISH", q["rows"], 25150.0, True, 5000)
-    assert not sel["ok"] and sel["why"] == "hedge 30,150 CE not quoted"
-    assert book.pick_strikes("BULLISH", [r for r in q["rows"] if r["type"] == "PE"], 25150.0, False, 200)["why"] == "strike 25,150 CE not quoted"
+    ce, pe = rb.pick(q["rows"], "CE", 0.70), rb.pick(q["rows"], "PE", 0.70)
+    assert ce["type"] == "CE" and ce["strike"] < 25150 and abs(ce["delta"] - 0.70) < 0.08
+    assert pe["type"] == "PE" and pe["strike"] > 25150 and abs(abs(pe["delta"]) - 0.70) < 0.08
+    best = min((r for r in q["rows"] if r["type"] == "CE"), key=lambda r: abs(r["delta"] - 0.70))
+    assert ce["strike"] == best["strike"]
+    assert rb.pick([r for r in q["rows"] if r["type"] == "PE"], "CE", 0.70) is None
 
 
 def test_mid_from_depth():

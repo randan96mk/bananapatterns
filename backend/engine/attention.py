@@ -113,39 +113,27 @@ def _ai(config, now=None) -> list:
     return out
 
 
-NEAR_STOP = 0.8          # 🧩 the premium has covered 80% of the way from its entry to the premium stop
+NEAR_STOP = 0.8          # 🧩 NIFTY has covered 80% of the way from the entry close to the stop level
 
 
 def _options(config, kite: bool, now=None) -> list:
-    """🧩 The options tab: the kill switch, an open position near its premium stop (within 20% of the way left), the daily
-    loss limit hit, no data today (Kite login missing on a trading day). Reads the book's state only: no Kite call."""
-    from datetime import datetime
-
-    from backend.config import IST
-    from backend.ingest.holidays import is_trading_day
-    from backend.options import book
+    """🧩 The NIFTY range breakout: the kill switch, an open position near its stop (NIFTY within 20% of the way left),
+    the open position unmarked (Kite login missing). Reads the strategy's own rows only: no Kite call."""
+    from backend.options import rangebrk as rb
+    from backend.timefmt import ampm
     out = []
-    st = book._state()
-    if not st:
+    if not rb.has_book():
         return out
-    now = now or datetime.now(IST)
-    d = st.get("day") or {}
-    if d.get("date") != now.date().isoformat():
-        d = {}
-    if book.killed():
-        out.append(("warn", "Options kill switch ON: no new entries" + (" · the open position is closed at once" if st.get("open") else "")))
-    o = st.get("open")
+    o = rb.open_trade()
+    if config.options.kill:
+        out.append(("warn", "Options kill switch ON: no new entries"))
     if o:
-        b, value = o["bought"], book._value(o)
-        way = o["entry"] - o["stop_premium"]                  # 0 or less once the stop is at cost / trailing
-        if way > 0 and value <= o["entry"] - NEAR_STOP * way:
-            out.append(("sell", f"Options buy near its stop: {b['strike']:,.0f} {b['type']} at {value:.2f} vs stop {o['stop_premium']:.2f}"))
+        spot, sl, entry = rb._f(o.get("last_spot")), float(o["stop_lvl"]), float(o["nifty_in"])
+        way = abs(entry - sl)
+        if spot is not None and way > 0 and abs(spot - entry) >= NEAR_STOP * way and (spot - entry) * (sl - entry) > 0:
+            out.append(("sell", f"Options buy near its stop: NIFTY {spot:,.0f} vs stop {sl:,.0f} ({o['strike']:,.0f} {o['side']})"))
         if not kite:
-            out.append(("warn", "Kite not logged in: the open options position is NOT marked (the 15:20 hard exit still closes it)"))
-    if book._daily_loss(st, config.options)["hit"]:
-        out.append(("sell", "Options daily loss limit reached: no new entries today"))
-    if d.get("no_data") and is_trading_day(now.date()):
-        out.append(("warn", f"Options: {d.get('why') or 'no data today'}"))
+            out.append(("warn", f"Kite not logged in: the open options position is NOT marked (the {ampm(config.options.time_exit)} time exit still closes it)"))
     return out
 
 

@@ -30,7 +30,7 @@ const KIND_ICON = { filing: '📰', deal: '💬', why: '🧾', brief: '☀️' }
 const BOOKN = { real: 'Real', paper: 'Paper', options: 'Options' };
 // 🤖 suggestions: the kinds as the backend names them (backend/ai/suggest.py KINDS / ICON) with the scorecard's words
 const SKINDS = [['skip', '⏸', 'Skip a planned name', 'pledge, deal, results miss'], ['exit', '🚪', 'Exit a held name early', 'bad filing'], ['flag', '🚩', 'Flag on the dry run', 'deal, results near'],
-  ['hold_options', '🧩', 'Hold the options book', 'event day, VIX jump']];
+  ['hold_options', '🧩', 'Hold the options book (retired)', 'old rows only · the book was replaced by the NIFTY range breakout']];
 const SLABEL = Object.fromEntries(SKINDS.map(([k, , l]) => [k, l]));
 const HOW = [['A note is written (filing, deal, results, trade why)', 'from rows already stored · the night model · tagged AI'],
   ['Code asks: does this note touch a planned, held or watched name, or a rule?', 'no match → stays a note only'],

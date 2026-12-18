@@ -178,24 +178,11 @@ def test_flag_rule_deal_and_results_and_one_per_symbol(cfg):
     assert [(c["kind"], c["symbol"]) for c in cands] == [("skip", "F1"), ("flag", "F2")] and all(c["day"] == DAY for c in cands)
 
 
-def test_hold_options_rule_event_day_and_vix(cfg):
-    from backend.options import book as obook
-    assert suggest._hold_options_candidates(cfg, DAY, TOMORROW) == []                         # no options book yet
-    with get_db() as conn:
-        conn.execute("INSERT INTO options_state (id, payload) VALUES (1, ?)", (json.dumps({"capital": 300000.0, "cash": 300000.0, "charges": 0.0}),))
-        conn.execute("INSERT INTO options_days (day, payload) VALUES (?, ?)", (DAY, json.dumps({"day": DAY, "vix": 22.4})))
-    assert obook.has_account()
-    out = suggest._hold_options_candidates(cfg, DAY, TOMORROW)
-    assert len(out) == 1 and out[0]["action"]["path"] == "POST /api/options/hold" and out[0]["expires_at"] == f"{TOMORROW}T15:10:00+05:30"
-    assert out[0]["evidence"][0]["text"] == "India VIX closed at 22.4, over the half-size line 20"
-    with get_db() as conn:
-        conn.execute("UPDATE options_days SET payload = ?", (json.dumps({"day": DAY, "vix": 12.0}),))
-    assert suggest._hold_options_candidates(cfg, DAY, TOMORROW) == []
-    with get_db() as conn:
-        conn.execute("INSERT INTO corp_events (symbol, date, kind, purpose, descr, fetched_at) VALUES ('NIFTY', ?, 'event', 'RBI monetary policy', '', ?)",
-                     (TOMORROW, now_ist()))
-    out = suggest._hold_options_candidates(cfg, DAY, TOMORROW)
-    assert out and out[0]["evidence"][0]["text"].startswith("event day tomorrow: RBI monetary policy") and out[0]["symbol"] == "NIFTY"
+def test_hold_options_is_no_longer_made(cfg):
+    """🧩 The old options book (and its hold) was replaced by the NIFTY range breakout: the rules never make a
+    hold_options suggestion; the kind stays for the history and the scorecard."""
+    assert not hasattr(suggest, "_hold_options_candidates")
+    assert all(c["kind"] != "hold_options" for c in suggest.candidates(cfg, NIGHT))
 
 
 # --- expiry, accept, dismiss, later ------------------------------------------------------------------------------------------------
@@ -233,8 +220,7 @@ def test_accept_runs_the_real_skip_once_and_never_twice(cfg):
     assert suggest.accept(plain, cfg, when)["action_result"]["ran"] is False and suggest.get(plain)["status"] == "accepted"
 
 
-def test_accept_refused_action_stays_accepted_and_options_hold_runs(cfg):
-    from backend.options import book as obook
+def test_accept_refused_action_stays_accepted_and_an_old_options_hold_is_refused(cfg):
     real_state(buys=("PLAN1",))
     sid = seed_sugg("skip", "GONE", action={"label": "x", "path": "POST /api/real/skip", "args": {"symbol": "GONE", "on": True}, "confirm_text": "?"})
     with pytest.raises(ValueError, match="not in today's plan"):
@@ -243,8 +229,9 @@ def test_accept_refused_action_stays_accepted_and_options_hold_runs(cfg):
     assert s["status"] == "accepted" and "not in today's plan" in s["result"]["error"]
     hid = seed_sugg("hold_options", "NIFTY", action={"label": "Hold", "path": "POST /api/options/hold", "args": {}, "confirm_text": "?"})
     when = datetime(2026, 11, 18, 8, 40, tzinfo=IST)
-    out = suggest.accept(hid, cfg, when)
-    assert out["action_result"]["result"] == {"status": "ok", "hold": True, "day": TOMORROW} and obook._state()["day"]["hold"] is True
+    with pytest.raises(ValueError, match="the old options book was removed"):
+        suggest.accept(hid, cfg, when)
+    assert suggest.get(hid)["status"] == "accepted" and "nothing to hold" in suggest.get(hid)["result"]["error"]
 
 
 def test_dismiss_reasons_and_later_once():

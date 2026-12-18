@@ -15,7 +15,7 @@ from backend.alerts.jobs import Scheduler
 from backend.config import IST, AIConfig, AlertsConfig, AppConfig
 from backend.database.models import get_db, now_ist
 from backend.engine import real
-from backend.options import book as obook
+from backend.options import rangebrk as rb
 from tests.test_ai_infra import NIGHT, DAY, no_brokers
 from tests.test_ai_notes import FakeNotes, _note_row, hold
 from tests.test_alerts import FakeTG
@@ -76,11 +76,10 @@ def seed_real():
     return st
 
 
-def seed_options(cfg, vix=13.2):
-    st = obook._new(cfg, "2026-10-01")
-    st["day"] = {**obook._new_day(st, TODAY), "vix": vix, "chain": {"at": f"{TODAY}T09:30:00", "pcr": 0.82, "walls": {"support": 25000, "resistance": 25500},
-                                                                     "line": "bearish 3/5", "vix": vix, "strikes": []}}
-    obook._save(st)
+def seed_options(cfg):
+    """🧩 The NIFTY range breakout: today's range edited on Telegram, an earlier no-trade day."""
+    rb._save_day({**rb.new_day("2026-01-02"), "done": {"t": "2:32 PM", "why": None}, "no_trade": "no close outside 25,650–25,760 by 2:30 PM"})
+    rb._save_day({**rb.new_day(TODAY), "range": {"high": 25760.0, "low": 25650.0, "source": "telegram", "at": None, "t": "9:16 AM"}})
 
 
 # --- settings, guard ----------------------------------------------------------------------------------------------------------
@@ -129,26 +128,26 @@ def test_facts_from_the_books(cfg):
     r = f["real"]
     assert r["exits"] == ["S0"] and r["buys"] == ["S1", "S2"] and r["skipped"] == ["S3 (results guard)"] and r["cash"] == 103699.0 and r["free"] == 9
     o = f["options"]
-    assert (o["pcr"], o["support"], o["resistance"], o["vix"], o["line"]) == (0.82, 25000, 25500, 13.2, "bearish 3/5")
+    assert o["range"] == {"low": 25650.0, "high": 25760.0, "set_by": "you · Telegram · 9:16 AM"} and o["open"] is None
+    assert o["last_day"]["no_trade"] == "no close outside 25,650–25,760 by 2:30 PM"
     assert f["notes"][0]["symbol"] == "S1" and f["results"] == [f"HELD {brief.day_label(TODAY)} (in 0 sessions)"]
     text = "\n".join(f["lines"])
     assert "Real: 3 orders at 9:16 AM: EXIT S0; BUY S1, S2. Cash after 103,699; 9 free slots of 10. Skipped: S3 (results guard)." in text
-    assert "last chain PCR 0.82, put wall 25,000, call wall 25,500 (bearish 3/5); VIX 13.2;" in text
+    assert "Options (NIFTY range breakout, paper): today's range 25,650 to 25,760 (you · Telegram · 9:16 AM); watching from 9:25 AM; open none;" in text
     assert "Note (high, plan): S1 filing: Pledge raised." in text and "Results within 3 sessions on held names: HELD" in text
 
 
-def test_facts_mark_real_off_and_vix_over_half(cfg):
+def test_facts_mark_real_off(cfg):
     seed_real()
     cfg.real.enabled = False
-    seed_options(cfg, vix=22.5)
-    cfg.options.event_days = TODAY
+    seed_options(cfg)
     text = "\n".join(brief.facts(cfg, now_at("06:30"))["lines"])
-    assert "(real sending is OFF: a dry run only)" in text and "VIX 22.5 (over the half-size line)" in text and "today is an event day" in text
+    assert "(real sending is OFF: a dry run only)" in text and "no trade (no close outside 25,650–25,760 by 2:30 PM)" in text
 
 
 def test_a_failing_section_is_left_out(cfg, monkeypatch):
     seed_real()
-    monkeypatch.setattr(obook, "has_account", lambda: (_ for _ in ()).throw(RuntimeError("boom")))
+    monkeypatch.setattr(rb, "has_book", lambda: (_ for _ in ()).throw(RuntimeError("boom")))
     f = brief.facts(cfg, now_at("06:30"))
     assert f["options"] is None and f["real"]["exits"] == ["S0"] and f["empty"] is False
 

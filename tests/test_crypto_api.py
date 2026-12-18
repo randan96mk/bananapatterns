@@ -19,7 +19,7 @@ from tests.crypto_world import TOUCH, T_DAY, cfg, hammer_world, telegram
 
 ROOT = Path(__file__).resolve().parent.parent
 FORBIDDEN = ("backend.tips.kite_orders", "backend.tips.kite_auto", "backend.tips.kite_sim", "backend.tips.book", "backend.engine.paper",
-             "backend.engine.real", "backend.options.book", "backend.broker", "backend.kite_api.client", "backend.tips.kite_check")
+             "backend.engine.real", "backend.options.rangebrk", "backend.broker", "backend.kite_api.client", "backend.tips.kite_check")
 
 
 @pytest.fixture

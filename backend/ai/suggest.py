@@ -5,7 +5,8 @@ later and the scorecard. The model writes ONLY the one-line `why` (≤ 180 chars
 note: no figure that is not in the evidence, no broker name. Nothing is ever acted on by the model: an accept runs the
 SAME code path as the hand action (the route's function, never HTTP) and only when the owner taps or replies.
 
-  candidates(config, now)        the rules: skip, exit, flag, hold_options
+  candidates(config, now)        the rules: skip, exit, flag (hold_options is no longer born: the old options book
+                                 was removed; its rows still read and score)
   enqueue_tonight(config, now)   one night job "suggest:<day>" through the queue (after the notes, FIFO)
   run_night(config, now)         outcomes scored, candidates born (the model's why per candidate), the evening list
   expire_open(now)               every scheduler tick: past expires_at -> expired (no tap)
@@ -17,7 +18,6 @@ Rows live in `ai_suggestions` (never deleted; UNIQUE (kind, symbol, day)); the p
 """
 
 import json
-import re
 import threading
 from datetime import date, datetime, timedelta
 from typing import Optional
@@ -266,52 +266,6 @@ def _flag(s: str, what: str, ev: list, note_id, o: Optional[dict], tomorrow: str
             "value": round(o["qty"] * o["close"], 2) if o and o.get("qty") and o.get("close") else None, "for_day": tomorrow}
 
 
-_EVENT_RE = re.compile(r"rbi\b.*polic|monetary policy|union budget|budget speech", re.I)
-
-
-def event_tomorrow(tomorrow: str) -> Optional[str]:
-    """A calendar entry (corp_events) or a filing of the last 3 days naming RBI policy / the Union Budget for
-    `tomorrow`; the text found, or None."""
-    since = (date.fromisoformat(tomorrow) - timedelta(days=3)).isoformat()
-    with get_db() as conn:
-        for r in conn.execute("SELECT purpose, descr FROM corp_events WHERE date = ?", (tomorrow,)):
-            text = f"{r['purpose']} {r['descr']}"
-            if _EVENT_RE.search(text):
-                return text.strip()[:120]
-        for r in conn.execute("SELECT category, text FROM filings WHERE dt >= ? ORDER BY dt DESC LIMIT 400", (since,)):
-            text = f"{r['category']} {r['text'] or ''}"
-            if _EVENT_RE.search(text) and tomorrow in text:
-                return " ".join(text.split())[:120]
-    return None
-
-
-def _vix_close(day: str) -> Optional[float]:
-    with get_db() as conn:
-        r = conn.execute("SELECT payload FROM options_days WHERE day <= ? ORDER BY day DESC LIMIT 1", (day,)).fetchone()
-    return (json.loads(r[0]).get("vix") if r else None)
-
-
-def _hold_options_candidates(config: AppConfig, day: str, tomorrow: str) -> list[dict]:
-    """4 · `hold_options`: an event day tomorrow (RBI policy / Union Budget) or a VIX close over options.vix_half:
-    action POST /api/options/hold. Only while the options book exists."""
-    from backend.options import book as obook
-    if not obook.has_account():
-        return []
-    ev = []
-    text = event_tomorrow(tomorrow)
-    if text:
-        ev.append({"icon": "📅", "text": f"event day tomorrow: {text}"})
-    vix = _vix_close(day)
-    if vix is not None and vix > float(config.options.vix_half):
-        ev.append({"icon": "📈", "text": f"India VIX closed at {vix:.1f}, over the half-size line {config.options.vix_half:g}"})
-    if not ev:
-        return []
-    return [{"kind": "hold_options", "symbol": "NIFTY", "book": "options", "title": "Hold the options book tomorrow", "evidence": ev,
-             "action": {"label": "Hold options tomorrow", "path": "POST /api/options/hold", "args": {},
-                        "confirm_text": "No new options entries tomorrow? An open position keeps its exits; the switch stays as it is."},
-             "confidence": "medium", "expires_at": _at(tomorrow, config.options.time_exit), "note_id": None, "value": None, "for_day": tomorrow}]
-
-
 def candidates(config: AppConfig, now: Optional[datetime] = None) -> list[dict]:
     """Every candidate of the night in kind order, muted kinds left out, one per symbol (the first kind wins)."""
     from backend.engine import real
@@ -323,8 +277,7 @@ def candidates(config: AppConfig, now: Optional[datetime] = None) -> list[dict]:
     out: list[dict] = []
     for kind, fn in (("skip", lambda: _skip_candidates(config, day, tomorrow, tonight)),
                      ("exit", lambda: _exit_candidates(config, day, tomorrow, tonight)),
-                     ("flag", lambda: _flag_candidates(config, day, tomorrow, tonight)),
-                     ("hold_options", lambda: _hold_options_candidates(config, day, tomorrow))):
+                     ("flag", lambda: _flag_candidates(config, day, tomorrow, tonight))):
         if kind in muted:
             continue
         try:
@@ -528,17 +481,15 @@ def _decide(sid: int, status: str, reason: Optional[str] = None, extra: Optional
 
 def run_action(s: dict, config: AppConfig, now: Optional[datetime] = None) -> dict:
     """The accept's action through the SAME function the hand action calls: real.skip_order for the real skip,
-    options.book.hold_today for the options hold; a "ui" or missing action runs nothing. {ran, path, result}."""
+    an old hold_options row is refused (the book it held was removed); a "ui" or missing action runs nothing. {ran, path, result}."""
     a = s.get("action") or {}
     path = a.get("path")
     if path == "POST /api/real/skip":
         from backend.engine import real
         m = real.skip_order(config, a["args"]["symbol"], True, f"AI suggestion #{s['id']}", now)
         return {"ran": True, "path": path, "result": {"skipped": m.get("skipped")}}
-    if path == "POST /api/options/hold":
-        from backend.options import book as obook
-        r = obook.hold_today(config, now, f"AI suggestion #{s['id']}")
-        return {"ran": True, "path": path, "result": r}
+    if path == "POST /api/options/hold":                   # 🧩 the old options book was removed (Dec 2026): nothing to hold
+        raise ValueError("the old options book was removed: there is nothing to hold")
     return {"ran": False, "path": path, "result": None}
 
 
