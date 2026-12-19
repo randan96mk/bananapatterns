@@ -58,7 +58,7 @@ const BLOCKS = [
   {
     id: 'guide-options', key: 'options', chip: 'NIFTY range breakout', title: '📦 NIFTY range breakout · buy CE / PE', meta: 'NIFTY weekly options · intraday',
     code: 'backend/options/rangebrk.py', tab: 'the 🧩 Options tab',
-    tags: (x) => [x?.switches?.paper ? <T key="p">PAPER</T> : null, <T key="r" c="r">real not wired yet</T>,
+    tags: (x) => [x?.switches?.paper ? <T key="p">PAPER</T> : null, x?.switches?.real ? <T key="r" c="r">REAL · Kite</T> : <T key="r">real off</T>,
       x?.switches?.enabled ? <T key="e" c="g">enabled</T> : <T key="e" c="r">off</T>, x?.switches?.kill ? <T key="k" c="r">kill on</T> : null],
     rows: (x) => {
       const r = x?.rules;
@@ -77,9 +77,17 @@ const BLOCKS = [
         ['Exit — first hit', [`target: NIFTY ${n(r.target_pts)} pts your way from the entry candle's close`, `stop: NIFTY ${n(r.stop_pts)} pts against you`,
           `premium stop: the option ${n(r.prem_stop_pts)} pts under what was paid`, `time exit ${ampm(r.time_exit)}`, 'kill switch / Exit now']],
         ['Done for the day', `after a target, a time exit, ${r.entries_day} entries, or ${ampm(r.last_entry)} with no entry (a no-trade day, recorded and sent)`],
-        ['Prices & costs', 'Paper: bought at the ask, sold at the bid from Kite quotes · P&L after brokerage, STT, exchange, GST and stamp · Kite is used for quotes and candles only'],
-        ['Real', `Not wired yet: the Real switch stays locked (paper is the default) · kill switch ${x.switches?.kill ? 'ON' : 'off'}`],
-        ['Where to look', 'Strategies → 🧩 Options (range, check, position, chart, trades CSV) · Telegram: the 9:15 AM range, entries, exits, no-trade days'],
+        ['Prices & costs', 'Paper: bought at the ask, sold at the bid from Kite quotes · Real: Kite\'s average fill prices · P&L after brokerage, STT, exchange, GST and stamp'],
+        ['Real (Kite)', [
+          `${x.switches?.real ? 'ON' : 'Off'} · paper is the default · turning Real on needs a Kite login and typing REAL in the confirm; with it on every new entry goes to Kite (paper and real never share a trade)`,
+          `entry: MARKET BUY of the picked option, ${n(x.kite?.lots_max ?? r.kite_lots_max)} lot${+(x.kite?.lots_max ?? r.kite_lots_max) === 1 ? '' : 's'} at most (min of lots and max lots on Kite) · product ${x.kite?.product || 'MIS'} · market protection ${n(x.kite?.market_protection ?? 5, 1)} % · tag bprange`,
+          `on the fill: an SL SELL on Kite at the fill − ${n(r.prem_stop_pts)} (limit ${n(x.kite?.sl_buffer_pct ?? 1.5, 1)} % under the trigger) · refused → "No stop on Kite · app watching" and the app sells at that stop`,
+          'NIFTY stop, NIFTY target, the time exit, kill and Exit now: the app cancels the SL, then sells at MARKET · the Kite SL filling on its own closes the trade as the premium stop',
+          `guards for a new real entry: Kite logged in, market hours, kill off, enabled, the day on, not skipped, day loss cap ${+(x.kite?.day_loss_cap ?? r.day_loss_cap) > 0 ? `₹${n(x.kite?.day_loss_cap ?? r.day_loss_cap)} (realised real net today)` : 'off'}`,
+          'if something fails: entry refused → no trade + Telegram with Kite\'s reason · exit refused → the SL goes back + Telegram "exit by hand" · logged out → no new entries, the stop stays on Kite · only the app\'s own tagged orders are read (never positions or holdings)',
+          `real off again: no new Kite entries; an open real position keeps its Kite stop and is still managed · kill switch ${x.switches?.kill ? 'ON' : 'off'}`]],
+        ['The chart', 'Under the open position: NIFTY 3-min candles with the range band, the entry, the red zone to the NIFTY stop and the green zone to the target; below it the option premium after the entry (bought, premium SL "· on Kite", ≈ the premium at the NIFTY target / stop) · a distance ladder on wide screens · after the day it stays as the replay'],
+        ['Where to look', 'Strategies → 🧩 Options (range, check, position, chart, trades CSV with PAPER / REAL) · Home: the Options card says REAL and "SL on Kite ✓" / "No stop on Kite" · Telegram: the 9:15 AM range, entries, exits, every Kite order, no-trade days'],
       ];
     },
   },

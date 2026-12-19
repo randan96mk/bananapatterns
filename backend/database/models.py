@@ -388,6 +388,13 @@ CREATE TABLE IF NOT EXISTS nrange_trades (
     id INTEGER PRIMARY KEY AUTOINCREMENT, day TEXT NOT NULL, n INTEGER NOT NULL, mode TEXT NOT NULL,
     state TEXT NOT NULL CHECK(state IN ('open', 'closed')), payload TEXT NOT NULL);
 CREATE INDEX IF NOT EXISTS idx_nrange_trades_day ON nrange_trades(day);
+-- its Kite orders (Real; backend/options/rangebrk_kite.py, tag bprange): one row per order sent (entry / stop / exit),
+-- refused ones too, with Kite's status, average price and words. Never deleted.
+CREATE TABLE IF NOT EXISTS nrange_orders (
+    id INTEGER PRIMARY KEY AUTOINCREMENT, day TEXT NOT NULL, trade_id INTEGER, leg TEXT NOT NULL, side TEXT NOT NULL,
+    qty INTEGER NOT NULL, order_type TEXT NOT NULL, price REAL, trigger REAL, order_id TEXT, status TEXT NOT NULL,
+    avg_price REAL, filled_qty INTEGER, note TEXT, tradingsymbol TEXT, placed_at TEXT NOT NULL, updated_at TEXT);
+CREATE INDEX IF NOT EXISTS idx_nrange_orders_day ON nrange_orders(day);
 
 -- 💡 Tips (backend/tips): a Telegram channel's posts (every one, with its kind), the hints decoded from them, the quotes
 -- sampled while a hint is open or waiting (thinned to one a minute after it closes), the Tips paper book's fills and its

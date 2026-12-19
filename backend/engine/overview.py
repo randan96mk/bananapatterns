@@ -30,8 +30,11 @@ def _options_summary(config: AppConfig) -> Optional[dict]:
         o = rb.open_trade()
         p = rb.day_pnl(day)
         curve = rb.net_by_day()
+        real_open = bool(o and o.get("mode") == "real")
         return {"started": True, "net": curve[-1][1] if curve else 0.0, "today": p["net"], "open": o, "status": rb.status(config, d, o, now),
-                "range": (d or {}).get("range"), "killed": bool(config.options.kill), "curve": curve}
+                "range": (d or {}).get("range"), "killed": bool(config.options.kill), "curve": curve,
+                "mode": "real" if config.options.real else "paper", "real_open": real_open,
+                "sl_on_kite": (o.get("sl_mode") == "kite") if real_open else None}
     except Exception:
         return None
 
@@ -45,7 +48,7 @@ def _options_rows(os_: Optional[dict]) -> list:
     now, entry, qty = o.get("last_px") or o["entry_px"], o["entry_px"], o["qty"]
     pnl = round((now - entry) * qty - float(o.get("charges_in") or 0), 2)
     stop = o.get("prem_stop")
-    return [{"book": "options", "account": "Options · paper", "strategy": f"NIFTY range breakout · entry {o['n']}",
+    return [{"book": "options", "account": f"Options · {'REAL' if o.get('mode') == 'real' else 'paper'}", "strategy": f"NIFTY range breakout · entry {o['n']}",
              "symbol": f"NIFTY {o['strike']:,.0f} {o['side']}", "side": "long", "qty": qty, "lots": o["lots"],
              "entry": entry, "now": now, "pnl": pnl, "pct": _pct(pnl, entry * qty), "stop": stop,
              "stop_dist": round((now - stop) / now * 100, 2) if stop and now else None,
@@ -563,7 +566,8 @@ def overview(config: AppConfig, quote=None) -> dict:
         o = opt_s.get("open")
         accts["options"] = {"name": "Options", "value": opt_s["net"], "net": opt_s["net"], "return": None, "last_day": last,
                             "day_pnl": opt_s.get("today") or 0.0, "positions": 1 if o else 0, "lots": o["lots"] if o else 0,
-                            "status": opt_s.get("status"), "mode": "paper", "killed": opt_s.get("killed"), "range": opt_s.get("range"),
+                            "status": opt_s.get("status"), "mode": opt_s.get("mode") or "paper", "killed": opt_s.get("killed"), "range": opt_s.get("range"),
+                            "real_open": opt_s.get("real_open"), "sl_on_kite": opt_s.get("sl_on_kite"),
                             "spark": [e for _, e in cv.get("options", [])[-30:]], "spark_nifty": []}
     try:                                                    # 📈 Follow: every breakout bought blindly (read-only)
         from backend.engine import follow
