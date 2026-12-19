@@ -208,7 +208,7 @@ def test_revoked_session_gets_link_mid_day():
     jobs = sch.tick(ist(2026, 10, 26, 11, 0))      # slots catch up: Kite rejects the held token
     assert "login" in jobs and len(fake.sent) == 1 and not st.client.has_token
     st.client.has_token, st.client.profile_error = True, KiteAuthError("TokenException")
-    assert sch.tick(ist(2026, 10, 26, 11, 31)) == ["login_check"]
+    assert [j for j in sch.tick(ist(2026, 10, 26, 11, 31)) if j != "options_tick"] == ["login_check"]   # (🧩 the range breakout's own tick)
     assert len(fake.sent) == 2 and "rejected" in fake.sent[1][1]
 
 

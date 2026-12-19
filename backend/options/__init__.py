@@ -1,1 +1,1 @@
-"""🧩 The NIFTY weekly options book (paper only): contracts, greeks, the option chain, the bias, the book."""
+"""🧩 NIFTY options (paper only): contracts, greeks, the option chain, the NIFTY range breakout (rangebrk)."""

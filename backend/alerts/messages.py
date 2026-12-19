@@ -804,7 +804,7 @@ def trail_raised(where: str, sym: str, stop: float, best: float, entry: float) -
                "trading is on). A stop sent to Tradetron with the BUY is not moved." if where == REAL else ""))
 
 
-# --- 🧩 NIFTY options (the book: paper only; option buying on the opening-range bias) ------------------------------
+# --- 🧩 NIFTY range breakout (paper; backend/options/rangebrk.py) -----------------------------------------------------
 
 OPT = "Options"
 
@@ -831,21 +831,6 @@ def _opt_head(*bits: str) -> str:
     return "<b>" + " · ".join([OPT] + [escape(str(b)) for b in bits if b]) + "</b>"
 
 
-def _strike(leg: dict) -> str:
-    return f"{leg['strike']:,.0f} {escape(leg['type'])}"
-
-
-def _held(opened_at: Optional[str], closed_at: Optional[str]) -> str:
-    """'2h 51m' between two ISO stamps ('' when unknown)."""
-    if not opened_at or not closed_at:
-        return ""
-    try:
-        m = int((datetime.fromisoformat(closed_at) - datetime.fromisoformat(opened_at)).total_seconds() // 60)
-    except ValueError:
-        return ""
-    return f"{m // 60}h {m % 60:02d}m" if m >= 60 else f"{m}m"
-
-
 def _day_label(iso: Optional[str]) -> str:
     """'Fri 14 Nov' from '2026-11-14'."""
     if not iso:
@@ -854,152 +839,100 @@ def _day_label(iso: Optional[str]) -> str:
     return f"{d:%a} {d.day} {d:%b}"
 
 
-def _vwap_stop_words(o: dict, bull: bool) -> str:
-    """'or 2 5-min closes under VWAP (or one 10 pts under)' from the position's recorded VWAP stop settings; one
-    recorded before them (or closes 1) reads 'or a 5-min close under VWAP'."""
-    side = "under" if bull else "over"
-    n, m = int(o.get("vwap_closes") or 1), float(o.get("vwap_margin") or 0)
-    if n <= 1:
-        return f"or a 5-min close {side} VWAP"
-    return f"or {n} 5-min closes {side} VWAP" + (f" (or one {m:g} pts {side})" if m > 0 else "")
+def _lvl(v) -> str:
+    return "—" if v is None else f"{float(v):,.0f}"
 
 
-def options_bias(o: dict, tag: str = "paper") -> str:
-    """🧭 The option bought, three lines under the head: 'bought 24000 CE @120 · stop 90 · target 180' with the lots and
-    the premium paid (the hedge leg named when on) · the to-cost / trail, time stop and VWAP exits · sessions / VIX (dim).
-    The chain scoring stays on the Options page (the payload keeps it). `o` is the open position the book recorded."""
-    bias, b, h = o["bias"], o["bought"], o.get("hedge")
-    bull = bias == "BULLISH"
-    lots = o["lots"]
-    legs = (f"bought <b>{b['strike']:.0f} {escape(b['type'])}</b> @{b['entry']:g}" + (f" · sold hedge {h['strike']:.0f} {escape(h['type'])} @{h['entry']:g}" if h else "")
-            + f" · stop {o['stop_premium']:g} · target {o['target_value']:g}")
-    paid = (f"{lots} lot{'s' if lots != 1 else ''} · " + (f"net debit {inr(o['debit_rs'])}" if h else f"premium paid {inr(o['debit_rs'])}")
-            + f" · worst case {inr(-o['worst_case'], sign=True)}")
-    rest = f"to cost at {o['be_at']:g}, then trail {o.get('trail_pts', 20):g} pts · time stop {o.get('time_stop_min', 30)} min"
-    rest += f" · {_vwap_stop_words(o, bull).removeprefix('or ')}" if o.get("vwap_exit", True) else " · VWAP exit off"
-    dim = []
-    if o.get("sessions") is not None:
-        dim.append("expiry day" if o["sessions"] == 0 else f"{o['sessions']} session{'s' if o['sessions'] != 1 else ''} to expiry")
-    if o.get("vix"):
-        dim.append(f"VIX {o['vix']:.1f}")
-    out = [f"🧭 {_opt_head(tag, f'bias {bias}', o.get('opened_t'))}", legs, escape(paid), escape(rest)] + ([f"<i>{escape(' · '.join(dim))}</i>"] if dim else [])
-    n = o.get("n") or 1
-    if n > 1:
-        of = f" ({n} of {o['max_trades']})" if o.get("max_trades") else ""
-        if o.get("kind") == "same":
-            why = f"same bias · {o['entry_why']}" if o.get("entry_why") else "same bias · back over the range and VWAP after a stop"
-        else:
-            why = "the bias flipped"
-        out.insert(1, f"<i>re-entry{of} · {escape(why)}</i>")
-    return "\n".join(out)
+def _rng(r: Optional[dict]) -> str:
+    r = r or {}
+    return f"{_lvl(r.get('low'))} – {_lvl(r.get('high'))}"
 
 
-EXIT_ICON = {"target": "🎯", "premium stop": "🛑", "vwap stop": "🛑", "trail stop": "🛑", "time stop": "⏱", "breakeven stop": "🛑", "time exit": "⏱", "hard exit": "⏱",
-             "kill": "🔴", "closed by you": "✋"}
+def nrange_morning(d: dict, c) -> str:
+    """📦 The 9:15 AM range alert (the buttons come with it: Keep · Edit high · Edit low · Skip today · Open on website)."""
+    r = d.get("range") or {}
+    width = f" · {float(r['high']) - float(r['low']):,.0f} pts" if r.get("high") and r.get("low") else ""
+    src = "auto from yesterday" if r.get("source") in (None, "auto") else f"set by you ({escape(str(r.get('source')))})"
+    if r.get("source") in (None, "auto") and r.get("t"):
+        src += f" ({escape(r['t'])})"
+    lines = [f"📦 <b>NIFTY range · {escape(_day_label(d.get('day')))}</b>", f"{src}: <b>{_rng(r)}</b>{width}"]
+    spot = d.get("spot")
+    if spot and r.get("high") and r.get("low"):
+        where = "inside the range" if r["low"] <= spot <= r["high"] else "above the range" if spot > r["high"] else "below the range"
+        lines.append(f"NIFTY pre-open {float(spot):,.0f} · {where}")
+    lines.append(f"watching from <b>{ampm(c.watch_from)}</b> · {c.candle_min}-min closes")
+    lines.append("<i>To change one side, tap it or reply: high 25760 · low 25650 · range 25650 25760</i>")
+    return "\n".join(lines)
 
 
-def options_exit(kind: str, t: dict, tag: str = "paper") -> str:
-    """🎯 / 🛑 / ⏱ the position closed: the strike, entry -> exit, the P&L, the time held, the trail when it was armed,
-    'at the last known mid' when no quote was there. `t` is the trade row (a credit-spread row of before reads too)."""
-    from backend.options.book import EXIT_LABEL, strikes_of
-    label = EXIT_LABEL.get(kind, kind)
-    if t.get("bought"):
-        what = f"{escape(strikes_of(t) or '')} {t['entry']:g} → {t['exit']:g}"
-    else:
-        what = f"{t['sold']['strike']:,.0f} / {t['hedge']['strike']:,.0f} {escape(t['sold']['type'])} closed at {t['cost']:.2f}"
-    bits = [what, f"<b>{inr(t['net'], sign=True)}</b>"]
-    held = _held(t.get("opened_at"), t.get("closed_at"))
-    if held:
-        bits.append(f"held {held}")
-    if t.get("be_active") and t.get("be_t") and kind != "trail stop":
-        bits.append(f"stop went to cost at {t['be_t']}")
-    if kind == "trail stop" and t.get("be_t"):
-        bits.append(f"trailing since {t['be_t']}")
-    if t.get("est"):
-        bits.append("at the last known mid (no quote)")
-    if (t.get("lots") or 1) != 1:
-        bits.insert(1, f"{t['lots']} lots")
-    return f"{EXIT_ICON.get(kind, '🏁')} {_opt_head(tag, label)} · " + " · ".join(bits)
+def nrange_entry(t: dict) -> str:
+    """🧩 An entry: the option bought, the NIFTY close that did it, the three exits."""
+    up = t["side"] == "CE"
+    lots = int(t.get("lots") or 1)
+    return "\n".join([
+        f"🧩 {_opt_head(t.get('mode') or 'paper', 'entry ' + str(t['n']), t.get('entry_t'))}",
+        f"{escape(t.get('entry_t') or '')} close <b>{float(t['nifty_in']):,.2f}</b> {'above' if up else 'below'} the range {_rng(t.get('range'))} → "
+        f"bought <b>{float(t['strike']):,.0f} {escape(t['side'])}</b> @ {float(t['entry_px']):.2f}"
+        + (f" · Δ {float(t['delta']):+.2f}" if t.get("delta") is not None else ""),
+        f"{lots} lot{'s' if lots != 1 else ''} ({t['qty']}) · target NIFTY {_lvl(t['target_lvl'])} · stop NIFTY {_lvl(t['stop_lvl'])} · "
+        f"premium stop {float(t['prem_stop']):.2f} · out by {ampm(t.get('time_exit') or '15:10')}"])
 
 
-def options_no_trade(d: dict) -> str:
-    """🧭 3:10 PM: no bias all day; where VWAP sat against the range; the next look (the next trading day at window_start)."""
-    rng = d.get("range") or {}
-    inside = f"{rng['low']:,.0f}–{rng['high']:,.0f}" if rng else "no range"
-    if d.get("vwap_where"):
-        inside += f" · VWAP {d['vwap_where']}"
-    nxt = f" · next look {_day_label(d['next'])[:3]} {ampm(d.get('window_start') or '09:45')}" if d.get("next") else ""
-    return f"🧭 {_opt_head('no trade today')} · no break of the 9:15–9:30 range by {ampm(d.get('window_end') or '15:10')} ({escape(inside)}){escape(nxt)}"
+NR_ICON = {"target": "🎯", "stop": "🛑", "prem_stop": "🛑", "time": "⏱", "kill": "🔴", "exit_now": "✋"}
+NR_WHY = {"target": "target", "stop": "stop (NIFTY)", "prem_stop": "stop (premium)", "time": "time exit", "kill": "kill switch", "exit_now": "exit now"}
 
 
-def options_summary(row: dict, book: dict, tag: str = "paper") -> str:
-    """🌙 15:35: the day (trades, P&L), the book (value, return since the start), the days traded, the win rate."""
-    n = row.get("trades") or 0
-    bits = [f"{n} trade{'s' if n != 1 else ''}" if n else f"no trade ({escape(str(row.get('why') or row.get('result') or 'no bias'))})"]
-    if n:
-        bits.append(f"<b>{inr(row.get('pnl') or 0.0, sign=True)}</b>")
-        if row.get("result"):
-            bits.append(escape(row["result"]))
-    since = _day_label(book.get("started"))
-    bits.append(f"book {inr(book['equity'])} ({book['return']:+.1f}%" + (f" since {since[4:]}" if since else "") + ")")
-    if book.get("days"):
-        bits.append(f"{book.get('traded', 0)} traded of {book['days']} day{'s' if book['days'] != 1 else ''}")
-    if book.get("traded"):
-        bits.append(f"won {int(book.get('won', 0) / book['traded'] * 100 + 0.5)}%")
-    return f"🌙 {_opt_head(tag, _day_label(row.get('day')))} · " + " · ".join(bits)
+def nrange_exit(t: dict) -> str:
+    """🎯 / 🛑 / ⏱ an exit: the option, entry → exit, NIFTY in → out, the P&L after charges."""
+    why = t.get("why") or "closed"
+    bits = [f"{float(t['strike']):,.0f} {escape(t['side'])} {float(t['entry_px']):.2f} → {float(t['exit_px']):.2f}",
+            f"NIFTY {_lvl(t.get('nifty_in'))} → {_lvl(t.get('nifty_out'))}", f"<b>{inr(t.get('net'), 0, True)}</b> after charges"]
+    return f"{NR_ICON.get(why, '🏁')} {_opt_head(t.get('mode') or 'paper', 'entry ' + str(t['n']) + ' · ' + NR_WHY.get(why, why), t.get('exit_t'))} · " + " · ".join(bits)
 
 
-def options_chain_disagrees(d: dict, tag: str = "paper") -> str:
-    return f"🧭 {_opt_head(tag, 'bias found · chain disagrees')} · {escape(d.get('bias') or '')} · no trade · <i>{escape(d.get('line') or 'score 0/3')}</i>"
+def nrange_alert(a: dict, config=None) -> Optional[str]:
+    """The Telegram text of one alert the range breakout recorded ({key, kind, data}); None for an unknown kind."""
+    k, d = a.get("kind"), a.get("data") or {}
+    try:
+        if k == "range":
+            return nrange_morning(d, config.options)
+        if k == "entry":
+            return nrange_entry(d["trade"])
+        if k == "exit":
+            return nrange_exit(d["trade"])
+        if k == "no_trade":
+            return f"◦ {_opt_head('paper', 'no trade today', _day_label(d.get('day')))} · {escape(d.get('reason') or '')}"
+        if k == "auto_range":
+            return (f"📦 {_opt_head('range for ' + _day_label(d.get('for')))} · <b>{_rng(d.get('range'))}</b> · today's high / low at "
+                    f"{escape(d.get('t') or '')} · change it tomorrow from the 9:15 AM alert or the website")
+        if k == "web_range":
+            r, o = d.get("range") or {}, d.get("old") or {}
+            was = f" (was {_rng(o)})" if o and (o.get("high"), o.get("low")) != (r.get("high"), r.get("low")) else ""
+            what = "reset to auto on the website" if d.get("reset") else "set on the website"
+            return f"📦 Range {what} {escape(r.get('t') or '')} · <b>{_rng(r)}</b>{was} · {escape(_day_label(d.get('day')))}"
+    except (KeyError, TypeError, ValueError):
+        pass
+    return None
 
 
-def options_daily_loss(d: dict, tag: str = "paper") -> str:
-    return (f"🛑 {_opt_head(tag, 'daily loss limit reached')} · {inr(-(d.get('used') or 0), sign=True)} today (limit −{inr(d.get('limit') or 0)}) · "
-            "no new entries today; the open position keeps its stops")
-
-
-def options_skipped(kind: str, d: dict, tag: str = "paper") -> str:
-    """event_day / skipped: a bias was found but a guard said no entry."""
-    why = " · ".join(d.get("reasons") or [])
-    head = "event day · no entry" if kind == "event_day" else "no entry"
-    return f"📅 {_opt_head(tag, head)} · {escape(d.get('bias') or '')} found · {escape(why)}"
-
-
-def options_vix_half(d: dict, tag: str = "paper") -> str:
-    return (f"🌪 {_opt_head(tag, 'half size')} · VIX {d.get('vix') or 0:.1f} over {d.get('half_at') or 20:g} · "
-            f"{d.get('lots', 1)} lot{'s' if d.get('lots', 1) != 1 else ''} today")
-
-
-def options_no_size(kind: str, d: dict, tag: str = "paper") -> str:
-    """no_trade_size (0 lots after the halvings) / no_trade_strikes (the ATM strike or the hedge not quoted)."""
-    why = " · ".join(d.get("notes") or []) if kind == "no_trade_size" else (d.get("why") or "no strike")
-    return f"🧭 {_opt_head(tag, 'no trade')} · {escape(d.get('bias') or '')} found · {escape(why)}"
-
-
-def options_no_data(d: dict, tag: str = "paper") -> str:
-    why = d.get("why") or "Kite login missing"
-    tail = " · log in from the dashboard; the day is recorded as no data" if "login" in why else ""
-    return f"⚠️ {_opt_head(tag, 'no data')} · {escape(why)}{tail}"
-
-
-def options_status(s: dict) -> str:
-    """The `opt` command's reply: today's status, the open position with its P&L, today's realised, the book."""
-    t, o = s.get("today") or {}, s.get("open")
-    sw = s.get("switches") or {}
-    state = "🔴 kill switch ON" if sw.get("killed") else "OFF" if not sw.get("enabled") else "paper" if sw.get("paper") else "idle"
-    lines = [f"🧩 {_opt_head(state, _day_label(t.get('date')))} · {escape(str(t.get('status') or 'waiting').replace('_', ' '))}"
-             + (f" · {escape(t['why'])}" if t.get("why") else "") + (" · hold today" if t.get("hold") else "")]
-    if o:
-        b = o["legs"][0]
-        h = o["legs"][1] if len(o["legs"]) > 1 else None
-        lines.append(f"open: {o['bias']} · bought {_strike(b)} @ {b['entry']:.2f} (now {b['last']:.2f})" + (f" · sold hedge {_strike(h)} @ {h['entry']:.2f}" if h else "")
-                     + f" · {o['lots']} lot{'s' if o['lots'] != 1 else ''} · P&L <b>{inr(o['pnl'], sign=True)}</b> · stop {o['stop_premium']:.2f}"
-                     f"{' · to cost / trailing' if o.get('be_active') else ''} · target {o['target_value']:.2f}")
+def nrange_status(s: dict) -> str:
+    """The `opt` command's reply: the range in use, today's state, the open position."""
+    r, sw = s.get("range") or {}, s.get("switches") or {}
+    state = "🔴 kill switch ON" if sw.get("kill") else "OFF" if not sw.get("enabled") else "paper"
+    lines = [f"🧩 {_opt_head(state, s.get('day_label'))} · {escape(str(s.get('status') or 'waiting').replace('_', ' '))}",
+             f"range <b>{_rng(r)}</b> · {escape(r.get('set_by') or 'auto')}" + (" · locked" if r.get("locked") else "")
+             + f" · entries {s.get('entries', 0)} of {s.get('entries_max', 2)}"]
+    p = s.get("position")
+    if p:
+        lines.append(f"open: {escape(p['option'])} · now {escape(p['now'])} · <b>{inr(p['pnl'], 0, True)}</b>")
+    elif s.get("no_trade"):
+        lines.append(f"no trade today · {escape(s['no_trade'])}")
     else:
         lines.append("nothing open")
-    lines.append(f"<i>today {inr(t.get('realised') or 0.0, sign=True)} realised · {t.get('trades', 0)} trade{'s' if t.get('trades', 0) != 1 else ''} · "
-                 f"book {inr(s.get('equity'))} ({(s.get('return') or 0):+.1f}%)</i>")
-    lines.append("Reply <b>opt close</b> to close the open position · <b>opt hold</b> for no new entries today.")
+    e = s.get("edit") or {}
+    if s.get("edit_is_next"):
+        lines.append(f"next range ({escape(e.get('day_label') or '')}): <b>{_rng(e)}</b> · {escape(e.get('set_by') or 'auto')}")
+    lines.append("Reply <b>high 25760</b> · <b>low 25650</b> · <b>range 25650 25760</b> to change the range (until the first entry).")
     return "\n".join(lines)
 
 
@@ -1022,37 +955,6 @@ def ai_stopped(r: dict) -> str:
     return (f"⏹ <b>AI full stop</b> · {freed} · {r['skipped']} queued job(s) skipped"
             + (f" · unloaded {escape(', '.join(r['unloaded']))}" if r.get("unloaded") else "")
             + "\nThe container keeps idling (~50 MB). Reply <b>ai start</b> to clear the stop.")
-
-
-def options_alert(a: dict) -> Optional[str]:
-    """The Telegram text of one alert the book recorded ({kind, t, text, data}); None for a kind with no builder (the
-    plain text goes then)."""
-    k, d = a.get("kind"), a.get("data") or {}
-    tag = a.get("tag") or "paper"
-    try:
-        if k == "entry" and d.get("bought"):
-            return options_bias({**d, "opened_t": d.get("opened_t") or a.get("t")}, tag)
-        if k == "exit" and (d.get("bought") or d.get("sold")):
-            return options_exit(d.get("why") or "closed", d, tag)
-        if k == "no_trade":
-            return options_no_trade(d)
-        if k == "summary" and d.get("row"):
-            return options_summary(d["row"], d["book"], tag)
-        if k == "chain_disagrees":
-            return options_chain_disagrees(d, tag)
-        if k == "daily_loss":
-            return options_daily_loss(d, tag)
-        if k in ("event_day", "skipped"):
-            return options_skipped(k, d, tag)
-        if k == "vix_half":
-            return options_vix_half(d, tag)
-        if k in ("no_trade_size", "no_trade_strikes"):
-            return options_no_size(k, d, tag)
-        if k == "no_data":
-            return options_no_data(d, tag)
-    except (KeyError, TypeError, ValueError):
-        pass
-    return f"🧩 {_opt_head(tag, a.get('t'))} · {escape(a.get('text') or '')}"
 
 
 # --- 🤖 brief ---------------------------------------------------------------------------------------------------------------
@@ -1324,10 +1226,12 @@ def _sum_paper(p: dict) -> str:
 
 def _sum_options(o: dict) -> str:
     n = o.get("trades") or 0
-    bits = [f"🧩 Options · {escape(o.get('tag') or 'paper')} · {inr(o['value'])}", _today(o.get("today"))]
-    bits.append((_n(n, "trade") + (" (incl. the afternoon pair)" if o.get("afternoon") else "")) if n else "no trade")
+    bits = [f"🧩 Options · {escape(o.get('tag') or 'paper')} · NIFTY range breakout", _today(o.get("today"))]
+    bits.append(_n(n, "trade") if n else "no trade")
     if o.get("result"):
         bits.append(escape(str(o["result"])))
+    if o.get("value") is not None:
+        bits.append(f"since the start {inr(o['value'], 0, True)}")
     return " · ".join(bits)
 
 

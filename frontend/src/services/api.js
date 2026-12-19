@@ -111,14 +111,16 @@ export const resetPaper = () => req('POST', '/api/paper/reset');
 export const paperCapital = (capital) => req('POST', '/api/paper/capital', { capital });
 export const paperReplan = (maxPos) => req('POST', '/api/paper/replan', maxPos ? { max_pos: maxPos } : {});
 
-// 🧩 the NIFTY options book (paper only; the Real switch is refused with 400 "not wired")
+// 🧩 the NIFTY range breakout (paper; the Real switch is refused with 400 "not wired yet")
 export const getOptions = () => req('GET', '/api/options');
-export const putOptionsSettings = (body) => req('PUT', '/api/options/settings', body);
-export const optionsKill = (on) => req('POST', `/api/options/kill?on=${on}`);
-export const optionsClose = () => req('POST', '/api/options/close');
-export const optionsHold = () => req('POST', '/api/options/hold');
-export const optionsCapital = (capital) => req('POST', '/api/options/capital', { capital });
-export const getOptionsAsif = (days = 60) => req('GET', `/api/options/asif?days=${days}`);   // Report as if · exit rules (replayed from the chain snapshots)
+export const optionsRange = (body) => req('POST', '/api/options/range', body);          // {high} · {low} · {high, low}
+export const optionsRangeReset = () => req('POST', '/api/options/range/reset');
+export const optionsSkip = (on) => req('POST', `/api/options/skip?on=${on}`);
+export const optionsSwitch = (name, on) => req('PUT', '/api/options/switch', { name, on });
+export const optionsRules = (body) => req('PUT', '/api/options/rules', body);            // {values} or {reset: true}
+export const optionsExit = () => req('POST', '/api/options/exit');
+export const optionsTrades = (mode = 'all', days = 30) => req('GET', `/api/options/trades?mode=${encodeURIComponent(mode)}&days=${encodeURIComponent(days)}`);
+export const optionsExportUrl = (mode = 'all', days = 30) => `/api/options/export.csv?mode=${encodeURIComponent(mode)}&days=${encodeURIComponent(days)}`;
 // 🤖 the local AI (System › AI): switches, the full stop, the model downloads, a test prompt, the job log
 export const getAi = () => req('GET', '/api/ai');
 export const putAiSettings = (body) => req('PUT', '/api/ai/settings', body);

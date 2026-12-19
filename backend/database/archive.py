@@ -340,19 +340,38 @@ def migrate_scalp2(live: Path) -> Optional[dict]:
     """Once (app_settings SCALP2_KEY): every row of the removed v2 scalper's tables is copied to archive.db (next to the
     live DB, same table names), checked row for row, and only then are the live tables dropped. Any failure: a warning,
     nothing dropped, tried again on the next start. Returns {table: rows archived}, or None when there was nothing to do."""
+    return _move_whole(live, SCALP2_TABLES, SCALP2_KEY, "₿ removed scalper v2", _seed_pebuy_usd_inr, "crypto_scalp_accounts")
+
+
+# 🧩 the old NIFTY options book (opening-range bias option buying, Dec 2026) was replaced by the NIFTY range breakout: its
+# tables MOVE whole to the archive, once (the contracts and the chain snapshots stay: the new strategy uses them)
+OPTIONS_BOOK_TABLES = {"options_trades": "day", "options_days": "day", "options_state": "id", "options_equity": "day"}
+OPTIONS_BOOK_KEY = "migrated.options_book_archive"
+
+
+def migrate_options_book(live: Path) -> Optional[dict]:
+    """Once (app_settings OPTIONS_BOOK_KEY): the old options book's trades, days, state and equity rows are copied to
+    archive.db (same table names), checked row for row, then the live tables are dropped. Read them back with
+    ATTACH 'data/archive.db' AS a; SELECT * FROM a.options_trades. Same guarantees as migrate_scalp2."""
+    return _move_whole(live, OPTIONS_BOOK_TABLES, OPTIONS_BOOK_KEY, "🧩 old options book")
+
+
+def _move_whole(live: Path, tables: dict, key: str, label: str, prep=None, prep_table: Optional[str] = None) -> Optional[dict]:
+    """Copy every row of `tables` (table -> the column the archive copy is indexed on) to archive.db, check each row is
+    there, then drop the live tables and record `key`. `prep(conn)` runs first when `prep_table` exists (one transaction)."""
     live = Path(live)
     conn = sqlite3.connect(str(live), timeout=30, isolation_level=None)   # explicit BEGIN / COMMIT (ATTACH needs no open transaction)
     conn.row_factory = sqlite3.Row
     try:
         conn.execute("PRAGMA busy_timeout=30000")
-        if get_setting(conn, SCALP2_KEY):
+        if get_setting(conn, key):
             return None
-        have = [t for t in SCALP2_TABLES
+        have = [t for t in tables
                 if conn.execute("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?", (t,)).fetchone()]
         if have:
-            if "crypto_scalp_accounts" in have:
+            if prep and prep_table in have:
                 conn.execute("BEGIN IMMEDIATE")
-                _seed_pebuy_usd_inr(conn)
+                prep(conn)
                 conn.execute("COMMIT")
             moved = {}
             conn.execute("ATTACH DATABASE ? AS a", (str(live.parent / "archive.db"),))
@@ -360,7 +379,7 @@ def migrate_scalp2(live: Path) -> Optional[dict]:
                 conn.execute("BEGIN IMMEDIATE")
                 try:
                     for t in have:
-                        cols = _ensure_table(conn, t, SCALP2_TABLES[t])
+                        cols = _ensure_table(conn, t, tables[t])
                         names = ", ".join(f'"{c}"' for c in cols)
                         conn.execute(f"INSERT OR IGNORE INTO a.{t} ({names}) SELECT {names} FROM main.{t}")
                         missing = conn.execute(f"SELECT COUNT(*) FROM (SELECT {names} FROM main.{t} EXCEPT SELECT {names} FROM a.{t})").fetchone()[0]
@@ -376,14 +395,14 @@ def migrate_scalp2(live: Path) -> Optional[dict]:
             conn.execute("BEGIN IMMEDIATE")                # the copies are committed: now the live tables go
             for t in have:
                 conn.execute(f"DROP TABLE IF EXISTS main.{t}")
-            set_setting(conn, SCALP2_KEY, json.dumps(moved))
+            set_setting(conn, key, json.dumps(moved))
             conn.execute("COMMIT")
-            logger.info("₿ removed scalper v2: moved to archive.db and dropped: %s", moved)
+            logger.info("%s: moved to archive.db and dropped: %s", label, moved)
             return moved
-        set_setting(conn, SCALP2_KEY, "{}")
+        set_setting(conn, key, "{}")
         return None
     except Exception as exc:                               # never dropped without its copy; the next start tries again
-        logger.warning("₿ removed scalper v2: archiving its tables failed (%s); kept in the live DB, retried next start", exc)
+        logger.warning("%s: archiving its tables failed (%s); kept in the live DB, retried next start", label, exc)
         try:
             conn.execute("ROLLBACK")
         except sqlite3.Error:

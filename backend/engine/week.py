@@ -18,7 +18,7 @@ logger = setup_logger("engine")
 
 BOOKS = ("real", "paper", "options")
 BOOK_ICON = {"real": "💰", "paper": "📝", "options": "🧩"}
-EQUITY = (("real", "real_equity", None), ("paper", "paper_equity", "E"), ("options", "options_equity", None))
+EQUITY = (("real", "real_equity", None), ("paper", "paper_equity", "E"))   # 🧩 the NIFTY range breakout keeps no equity: its trades count
 INDEX = "NIFTY 50"
 PAPER_ACCOUNT = "E"                                    # the E+ paper account (the only swing variant)
 
@@ -68,13 +68,11 @@ def trades(frm: str, to: str) -> list[dict]:
     for t in why._rows("paper_trades", " WHERE account = ?", (PAPER_ACCOUNT,)):
         if frm <= str(t.get("out") or "") <= to:
             out.append(why._cash(t, "paper"))
-    with get_db() as conn:
-        opts = [{**json.loads(r["payload"]), "id": r["id"], "day": r["day"]} for r in conn.execute(
-            "SELECT id, day, payload FROM options_trades WHERE day >= ? AND day <= ? ORDER BY id", (frm, to))]
-    for t in opts:
-        out.append({"book": "options", "key": f"options:{t['id']}", "symbol": "NIFTY", "side": t.get("bias"), "qty": t.get("qty"),
-                    "entry": t.get("entry", t.get("credit")), "exit": t.get("exit", t.get("cost")), "net": t.get("net"), "why": t.get("label") or t.get("why"),
-                    "in": t["day"], "out": t["day"], "days": 0})          # the payload's in / out are clock times
+    from backend.options import rangebrk as rb
+    for t in rb.trades("day >= ? AND day <= ? AND state = 'closed'", (frm, to)):          # 🧩 the NIFTY range breakout
+        out.append({"book": "options", "key": f"options:{t['id']}", "symbol": f"NIFTY {t['strike']:,.0f} {t['side']}", "side": t["side"], "qty": t.get("qty"),
+                    "entry": t.get("entry_px"), "exit": t.get("exit_px"), "net": t.get("net"), "why": rb.WHY.get(t.get("why"), t.get("why")),
+                    "in": t["day"], "out": t["day"], "days": 0})
     for t in out:
         t["net"] = round(_num(t.get("net")) or 0.0, 2)
         t["out"] = str(t.get("out") or "")[:10]

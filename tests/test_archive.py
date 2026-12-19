@@ -164,14 +164,6 @@ def test_health_row():
     assert old["warn"] is True and "11 d ago" in old["state"]
 
 
-def test_asif_window_capped_at_archive_days():
-    from backend.options import asif
-    cfg = AppConfig()
-    cfg.maintenance.archive_days = 60
-    assert asif.report(cfg, 90, today=NOW.date())["days"] == 60
-    assert asif.report(AppConfig(), 90, today=NOW.date())["days"] == 90
-
-
 def test_api_status_run_and_409(api):  # noqa: F811
     tc, routes = api
     _seed(datetime.now(IST))
@@ -258,3 +250,45 @@ def test_scalp2_usd_inr_not_seeded_over_a_saved_pebuy_rule(tmp_db):
         conn.execute("INSERT INTO crypto_scalp_accounts VALUES ('A', '5m account', 0, '{\"usd_inr\": 80}', 1)")
     assert archive.migrate_scalp2(tmp_db) == {"crypto_scalp_accounts": 1}
     assert pb.rules()["usd_inr"] == 90
+
+
+OPTIONS_BOOK_SHAPES = (
+    "CREATE TABLE options_days (day TEXT PRIMARY KEY, payload TEXT NOT NULL)",
+    "CREATE TABLE options_trades (id INTEGER PRIMARY KEY AUTOINCREMENT, day TEXT NOT NULL, payload TEXT NOT NULL)",
+    "CREATE TABLE options_state (id INTEGER PRIMARY KEY, payload TEXT NOT NULL)",
+    "CREATE TABLE options_equity (day TEXT PRIMARY KEY, equity REAL NOT NULL, gross REAL NOT NULL, nifty REAL)",
+)
+
+
+def test_old_options_book_tables_move_to_the_archive_once(tmp_db):
+    """🧩 The NIFTY range breakout replaced the old options book: its trades, days, state and equity rows are copied to
+    archive.db, checked, then the live tables dropped (once; never deleted); the contracts and chain snapshots stay."""
+    with get_db() as conn:
+        conn.execute("DELETE FROM app_settings WHERE key = ?", (archive.OPTIONS_BOOK_KEY,))    # a DB from before the change
+        for sql in OPTIONS_BOOK_SHAPES:
+            conn.execute(sql)
+        conn.executemany("INSERT INTO options_trades (day, payload) VALUES (?, ?)", [("2026-11-17", '{"net": -583.0}'), ("2026-11-18", '{"net": 1200.0}')])
+        conn.executemany("INSERT INTO options_days (day, payload) VALUES (?, ?)", [("2026-11-17", "{}"), ("2026-11-18", "{}"), ("2026-11-19", "{}")])
+        conn.execute("INSERT INTO options_state (id, payload) VALUES (1, '{\"capital\": 300000}')")
+        conn.execute("INSERT INTO options_equity (day, equity, gross, nifty) VALUES ('2026-11-18', 300617.0, 300617.0, 25100.0)")
+        conn.execute("INSERT INTO options_contracts VALUES ('2026-11-18', '2026-11-25', 25000, 'CE', 1, 'NIFTY26NOV25000CE', 75)")
+    arch = tmp_db.parent / "archive.db"
+    arch.mkdir()                                            # the archive cannot be opened: nothing is dropped, retried later
+    assert archive.migrate_options_book(tmp_db) is None and _count("options_trades") == 2
+    arch.rmdir()
+    assert archive.migrate_options_book(tmp_db) == {"options_trades": 2, "options_days": 3, "options_state": 1, "options_equity": 1}
+    with get_db() as conn:
+        left = {r[0] for r in conn.execute("SELECT name FROM sqlite_master WHERE type = 'table' AND name LIKE 'options%'")}
+    assert left == {"options_contracts", "options_chain_snap"} and _count("options_contracts") == 1
+    assert (_count("options_trades", arch), _count("options_days", arch), _count("options_state", arch), _count("options_equity", arch)) == (2, 3, 1, 1)
+    c = sqlite3.connect(str(arch))
+    try:
+        assert c.execute("SELECT day, payload FROM options_trades ORDER BY id").fetchall() == [("2026-11-17", '{"net": -583.0}'), ("2026-11-18", '{"net": 1200.0}')]
+    finally:
+        c.close()
+    assert archive.migrate_options_book(tmp_db) is None                # once
+    from backend.database.models import init_db
+    init_db()                                                          # a restart: no old tables come back, the archive is untouched
+    assert _count("options_trades", arch) == 2
+    with get_db() as conn:
+        assert not conn.execute("SELECT 1 FROM sqlite_master WHERE name = 'options_trades'").fetchone()

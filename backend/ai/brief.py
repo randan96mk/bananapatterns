@@ -1,6 +1,6 @@
 """🤖 The morning brief (PR 3 · C): at `ai.brief_time` on a trading day the night model reads the facts code gathered
-(the Real morning plan, the options book's state and last chain line, the night's
-high notes, results due within 3 sessions on held names, VIX, event days) and writes at most 5 lines. Code decides
+(the Real morning plan, the NIFTY range breakout's range and position, the night's
+high notes, results due within 3 sessions on held names) and writes at most 5 lines. Code decides
 what is read and which numbers may be quoted (every figure in a line must appear in the facts, else it is stripped);
 the model writes words. The brief is one Telegram message, one `ai_notes` row (kind "brief") and nothing else: no
 action is taken.
@@ -76,36 +76,21 @@ def _real_facts(config: AppConfig, now: datetime) -> Optional[dict]:
 
 
 def _options_facts(config: AppConfig, now: datetime) -> Optional[dict]:
-    """The options book: the open position, the last chain line (PCR, walls), VIX, an event day."""
-    from backend.options import bias as bs
-    from backend.options import book as obook
-    if not obook.has_account():
+    """🧩 The NIFTY range breakout: today's range (and who set it), the open position, the last day's result."""
+    from backend.options import rangebrk as rb
+    if not rb.has_book():
         return None
-    st = obook._state() or {}
-    today = now.date().isoformat()
-    o = st.get("open")
-    chain = obook.chain_view(st, today) or {}
-    last_day = (obook.days(1) or [{}])[0]
-    ev = bs.event_days(config.options.event_days)
-    soon = [day_label(d) for d in ev if today <= d <= (now.date() + timedelta(days=3)).isoformat()]
-    spread = None
-    if o:
-        b = o["bought"]
-        spread = (f"{o['bias']} option buy, bought {b['strike']:,.0f} {b['type']} at {b['entry']:.2f}, now {b['last']:.2f}, stop {o['stop_premium']:.2f}"
-                  + (f", hedge sold {o['hedge']['strike']:,.0f} {o['hedge']['type']}" if o.get("hedge") else ""))
-    walls = chain.get("walls") or {}
-    return {"open": spread, "chain_at": chain.get("at"), "pcr": chain.get("pcr"), "support": walls.get("support"),
-            "resistance": walls.get("resistance"), "line": chain.get("line"), "vix": chain.get("vix") or last_day.get("vix") or _vix_close(),
-            "vix_half": config.options.vix_half, "event_day": bs.is_event_day(today, config.options.event_days), "event_days": soon,
-            "last_day": {k: last_day.get(k) for k in ("day", "status", "bias", "pnl", "trades") if k in last_day}}
-
-
-def _vix_close() -> Optional[float]:
-    """India VIX's last stored daily close (the index ticker keeps it in candles_daily); None without one."""
-    with get_db() as conn:
-        r = conn.execute("SELECT c.close FROM candles_daily c JOIN instruments i ON i.instrument_token = c.instrument_token "
-                         "WHERE i.tradingsymbol = 'INDIA VIX' ORDER BY c.date DESC LIMIT 1").fetchone()
-    return round(float(r[0]), 2) if r else None
+    v = rb.state(config, now)
+    r = v.get("range") or {}
+    p = v.get("position")
+    last = None
+    for d in reversed(rb.day_rows(until=(now.date() - timedelta(days=1)).isoformat())[-5:]):
+        if d.get("entries") or d.get("no_trade"):
+            pnl = rb.day_pnl(d["day"])
+            last = {"day": d["day"], "entries": int(d.get("entries") or 0), "pnl": pnl["net"], "no_trade": d.get("no_trade")}
+            break
+    return {"range": {"low": r.get("low"), "high": r.get("high"), "set_by": r.get("set_by")} if r.get("high") else None,
+            "open": f"{p['option']}, now {p['now']}" if p else None, "watch_from": v.get("watch_label"), "last_day": last}
 
 
 def _held_symbols() -> set:
@@ -169,13 +154,12 @@ def fact_lines(f: dict) -> list[str]:
                    f"Skipped: {_join(r['skipped'])}.")
     o = f.get("options")
     if o:
-        chain = (f"PCR {o['pcr']}, put wall {o['support']:,.0f}, call wall {o['resistance']:,.0f}"
-                 if o.get("pcr") is not None and o.get("support") and o.get("resistance") else "no chain stored")
-        if o.get("line"):
-            chain += f" ({o['line']})"
-        vix = f"VIX {o['vix']}" + (" (over the half-size line)" if o.get("vix") and o["vix"] > o["vix_half"] else "") if o.get("vix") else "VIX unknown"
-        ev = "today is an event day (no options entry)" if o["event_day"] else (f"event days soon: {_join(o['event_days'])}" if o["event_days"] else "no event day soon")
-        out.append(f"Options: open spread {o['open'] or 'none'}; last chain {chain}; {vix}; {ev}.")
+        r = o.get("range")
+        rng = f"{r['low']:,.0f} to {r['high']:,.0f} ({r.get('set_by') or 'auto'})" if r else "not set"
+        ld = o.get("last_day")
+        last = (f"last day {day_label(ld['day'])}: " + (f"{ld['entries']} entr{'y' if ld['entries'] == 1 else 'ies'}, P&L {ld['pnl']:,.0f}" if ld["entries"]
+                                                     else f"no trade ({ld['no_trade']})")) if ld else "no day yet"
+        out.append(f"Options (NIFTY range breakout, paper): today's range {rng}; watching from {o.get('watch_from')}; open {o['open'] or 'none'}; {last}.")
     for n in f.get("notes") or []:
         out.append(f"Note (high, {n['book']}): {n['symbol']} {n['category']}: {n['title']}. {n['text']}")
     if f.get("results"):

@@ -56,23 +56,32 @@ const BLOCKS = [
     },
   },
   {
-    id: 'guide-options', key: 'options', chip: 'NIFTY options buyer', title: '🧩 NIFTY options buyer', meta: 'NIFTY weekly · intraday',
-    code: 'backend/options/book.py', tab: 'the 🧩 Options tab',
-    tags: (c) => [c?.paper ? <T key="p">PAPER</T> : null, <T key="r" c="r">real not wired</T>, c?.enabled ? <T key="e" c="g">enabled</T> : <T key="e" c="r">off</T>],
-    rows: (c) => (c ? [
-      ['In one line', `Find the day's direction after the opening range, buy the ATM option that way, exit by ${ampm(c.time_exit)}.`],
-      ['Direction', `${ampm(c.window_start)} onwards on 5-minute closes: above the 9:15–9:30 range high + futures VWAP + previous day high = bullish (mirror = bearish) · chain score 0–3 (2–3 full size · 1 half · 0 no trade)`],
-      ['Trades', `Bullish → buy ATM CE · bearish → buy ATM PE · hedge ${c.hedge ? `on (sell one ${c.hedge_points} pts further out)` : `off (on = sell one ${c.hedge_points} pts further out)`} · 1 lot per ${inr(c.capital_per_lot)}, ${c.max_lots} lots max (VIX > ${c.vix_half} halves) · ${c.max_trades_day} trades a day${c.reentry_same_bias ? ' · same bias once more after a stop' : ''}`],
-      ['Exit — first hit', [
-        `stop −${c.stop_pct} %`, `at +${c.be_after_pct} % stop to cost, then trail ${c.trail_pts} pts`, `target +${c.target_pct} %`,
-        `time stop: not +${c.time_stop_gain_pct} % in ${c.time_stop_min} min`,
-        c.vwap_exit ? `${c.vwap_stop_closes} closes back through VWAP${c.vwap_stop_margin_pts > 0 ? ` (or one ${c.vwap_stop_margin_pts} pts through)` : ''}` : 'VWAP exit off',
-        `${ampm(c.time_exit)} time exit (hard exit 3:20 PM; nothing held overnight)`]],
-      ['No trade', `event day · gap > ${c.max_gap_pct} % · daily loss ${c.daily_loss_pct} % of capital · kill switch · hold today · enable switch off`],
-      ['Prices & costs', 'Paper: bought at mid + ₹1 from Kite quotes · Kite is used for quotes and candles only'],
-      ['Real', 'Not wired: the Real switch cannot be turned on (no webhook yet)'],
-      ['Where to look', 'Strategies → 🧩 Options · Telegram: entries, exits, the day summary'],
-    ] : []),
+    id: 'guide-options', key: 'options', chip: 'NIFTY range breakout', title: '📦 NIFTY range breakout · buy CE / PE', meta: 'NIFTY weekly options · intraday',
+    code: 'backend/options/rangebrk.py', tab: 'the 🧩 Options tab',
+    tags: (x) => [x?.switches?.paper ? <T key="p">PAPER</T> : null, <T key="r" c="r">real not wired yet</T>,
+      x?.switches?.enabled ? <T key="e" c="g">enabled</T> : <T key="e" c="r">off</T>, x?.switches?.kill ? <T key="k" c="r">kill on</T> : null],
+    rows: (x) => {
+      const r = x?.rules;
+      if (!r) return [];
+      const days = (Array.isArray(r.days) ? r.days : []).concat([false, false]);
+      return [
+        ['In one line', `Yesterday's NIFTY high and low make today's range; the first ${r.candle_min}-minute close above it buys a call, below it a put; out on NIFTY +${n(r.target_pts)} / −${n(r.stop_pts)} points, the premium −${n(r.prem_stop_pts)} or ${ampm(r.time_exit)}.`],
+        ['The range', [
+          `at ${ampm(r.range_at)} the app saves the day's NIFTY high / low as the next trading day's range (no saved range: the previous daily candle)`,
+          `you can change the high, the low or both on this tab or in Telegram (${ampm(r.alert_at)} alert: ✅ Keep · ⬆️ Edit high · ⬇️ Edit low · ⏸ Skip today; or type "high 25760", "low 25650", "range 25650 25760") · the last save wins`,
+          `checks: low below high, each within ${n(r.sanity_pct, 1)} % of NIFTY · it locks at the first entry; every change is kept in the day's history`]],
+        ['When it looks', `from ${ampm(r.watch_from)} on CLOSED ${r.candle_min}-minute NIFTY candles (closes only, wicks never) · new entries until ${ampm(r.last_entry)} · days on: ${daysOn(days)} (NSE holidays off)`],
+        ['Entry', ['close above the range high → buy the CE · close below the range low → buy the PE',
+          `the strike whose delta is closest to ${n(r.delta, 2)} (CE) / −${n(r.delta, 2)} (PE) · ${r.expiry === 'next' ? 'next' : 'nearest'} weekly expiry · ${r.lots} lot${+r.lots === 1 ? '' : 's'}`,
+          `entry 2 (${r.entries_day} a day max): only if entry 1 was STOPPED, after NIFTY closes back inside the range; then the next close outside it, either side`]],
+        ['Exit — first hit', [`target: NIFTY ${n(r.target_pts)} pts your way from the entry candle's close`, `stop: NIFTY ${n(r.stop_pts)} pts against you`,
+          `premium stop: the option ${n(r.prem_stop_pts)} pts under what was paid`, `time exit ${ampm(r.time_exit)}`, 'kill switch / Exit now']],
+        ['Done for the day', `after a target, a time exit, ${r.entries_day} entries, or ${ampm(r.last_entry)} with no entry (a no-trade day, recorded and sent)`],
+        ['Prices & costs', 'Paper: bought at the ask, sold at the bid from Kite quotes · P&L after brokerage, STT, exchange, GST and stamp · Kite is used for quotes and candles only'],
+        ['Real', `Not wired yet: the Real switch stays locked (paper is the default) · kill switch ${x.switches?.kill ? 'ON' : 'off'}`],
+        ['Where to look', 'Strategies → 🧩 Options (range, check, position, chart, trades CSV) · Telegram: the 9:15 AM range, entries, exits, no-trade days'],
+      ];
+    },
   },
   {
     id: 'guide-pebuy', key: 'pebuy', chip: 'BTC PE buyer', title: '₿ BTC PE buyer', meta: 'Delta India · BTC options · daily',

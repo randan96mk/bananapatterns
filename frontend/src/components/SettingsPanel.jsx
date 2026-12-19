@@ -77,7 +77,7 @@ const HELP = {
 const SECTIONS = ['real', 'paper', 'options', 'crypto', 'ai', 'tips', 'breakout', 'vcp', 'flag', 'screen', 'bases', 'trend', 'market', 'ingest', 'maintenance'];
 const NAMES = { crypto: '₿ BTC patterns', tips: '💡 Tips', real: 'Real trading', paper: 'Paper trading', options: 'NIFTY options', ai: 'Local AI', breakout: 'Trend Breakout', vcp: 'VCP', flag: 'Bull flag', screen: 'Screens', bases: 'Bases', trend: 'Trend', market: 'Market', ingest: 'Data ingest', maintenance: '🧹 Archive' };
 // Set on their own pages (switches, confirms, deposits): not editable here.
-const HIDE = { real: ['enabled', 'variant', 'capital'], paper: ['capital', 'variants'], options: ['real'], ai: ['enabled'] };
+const HIDE = { real: ['enabled', 'variant', 'capital'], paper: ['capital', 'variants'], options: ['real', 'kill', 'days'], ai: ['enabled'] };
 const HELP2 = { send_time: 'Orders go out from here (24-hour HH:MM, IST)', send_until: '… until here; missed orders are not sent that day', preview_time: 'Morning reminder with the orders ("" = off)',
   max_buys_per_day: 'New BUYs per day at most', results_guard_sessions: 'Pre-skip a BUY whose results fall within this many sessions (0 = off)', max_pos: 'Max open positions · position size = value ÷ this',
   // 💰 fill confirmation (after the 18 Nov incident): no EXIT is ever sent for a BUY whose fill is not confirmed
@@ -85,20 +85,16 @@ const HELP2 = { send_time: 'Orders go out from here (24-hour HH:MM, IST)', send_
   confirm_time: 'The read-only fill check on trading days (24-hour HH:MM, IST; "" = off); it runs again in the evening job · never sends an order',
   confirm_alert: 'Telegram: the buys the fill check confirmed, and the evening "Real vs webhook side" line (true/false)',
   exit_needs_confirm: 'The EXIT gate (true/false, default false): false = buys and exits run on their own, nothing is asked of you; true = every buy must be confirmed by you (✓ filled / reply filled SYMBOL) before its EXIT can go out: the 9:16 message asks, a 10:00 nudge lists the rest, a stop hit on an unconfirmed buy is held and alerted' };
-// 🧩 the options book (paper only; paper / enabled / capital are set on its own page)
-const HELP_OPT = { window_start: 'The bias is looked for on 5-minute closes from here until time_exit (24-hour HH:MM, IST); entries any time in between',
-  hedge: 'Off = a plain buy of the ATM CE / PE; on = also sell the same type hedge_points further out, and the stops / target work on the pair\'s value (true/false; the switch on the Options page sets the same)',
-  hedge_points: 'The sold hedge this many points further out of the money than the bought strike (default 200)', stop_pct: 'Stop when the premium (hedge on: the pair\'s value) falls this % under its entry (25: bought at ₹120, stop at ₹90) · compare on Options → Report as if',
-  be_after_pct: 'At +this % the stop moves to cost, then trails trail_pts under the highest value seen', trail_pts: '… the trail: this many premium points under the highest value seen (default 20)',
-  target_pct: 'Target: the premium (the pair\'s value) up this % over the entry (50: bought at ₹120, target ₹180)', time_stop_min: 'Time stop: not up time_stop_gain_pct % within this many minutes of the entry → exit (0 = off)',
-  time_stop_gain_pct: '… the gain the time stop asks for (default 10)', vwap_exit: 'The VWAP exit: 5-minute closes back through VWAP against the bias close the position, as vwap_stop_closes / vwap_stop_margin_pts say (true/false; the switch on the Options page sets the same)',
-  vwap_stop_closes: 'The VWAP stop fires on this many 5-minute closes through VWAP in a row, against the bias (1 = the first close through; default 2) · paper',
-  vwap_stop_margin_pts: '… or on one close through VWAP by at least this many NIFTY points (default 10; 0 = off: closes 1 + margin 0 = the old rule) · paper',
-  time_exit: 'The time exit and the end of the entry window (24-hour HH:MM, IST); a hard exit follows at 15:20, nothing is held overnight', daily_loss_pct: 'No new entries once the day\'s realised + open loss reaches this % of capital',
-  vix_half: 'India VIX over this halves the size (1 lot at least)', pcr_bull: 'Chain score: PCR over this confirms a bullish bias', pcr_bear: '… under this confirms a bearish one (over 1.5 / under 0.6 = crowded, size halves)',
-  max_gap_pct: 'No entry when the open gapped more than this % from the previous close', event_days: 'Comma-separated ISO dates with no entries (RBI policy, budget, …), e.g. 2026-12-05, 2027-02-01',
-  capital_per_lot: '1 lot per this much capital', max_lots: 'At most this many lots', max_trades_day: 'Trades a day at most: re-entries count (3 = a first entry + two more)',
-  reentry_same_bias: 'After a premium / trail / time / VWAP stop: the same bias once more (once per bias a day) on a 5-minute close back over the range and VWAP, the chain still agreeing (true/false; the switch on the Options page sets the same)' };
+// 🧩 NIFTY range breakout (the same rules as Strategies → 🧩 Options → Configuration; Real is not wired yet)
+const HELP_OPT = { range_at: 'The day\'s NIFTY high / low is saved as the next trading day\'s range at this time (24-hour HH:MM, IST)',
+  alert_at: 'The morning Telegram range alert: Keep · Edit high · Edit low · Skip today (24-hour HH:MM, IST)',
+  watch_from: 'Closed NIFTY candles are checked from here (24-hour HH:MM, IST)', candle_min: 'The candle checked, in minutes: 1, 3, 5 or 15 (closes only, never the wicks)',
+  last_entry: 'No new entry on a candle closing after this (24-hour HH:MM, IST)', delta: 'Buy the strike whose delta is closest to this (CE) / minus this (PE), e.g. 0.70',
+  expiry: 'near = the nearest weekly expiry · next = the one after', lots: 'Lots per entry (the lot size comes from the NFO dump)',
+  entries_day: 'Entries a day; the 2nd only after a stop and a close back inside the range', stop_pts: 'Stop: NIFTY this many points against, from the entry candle\'s close',
+  prem_stop_pts: 'Premium stop: the option this many points under the price paid', target_pts: 'Target: NIFTY this many points in favour, from the entry candle\'s close',
+  sanity_pct: 'A range edit is refused unless low < high and each is within this % of the current NIFTY',
+  telegram: 'Telegram: the morning range alert, entries, exits, no-trade days (true/false)' };
 // 🤖 the local AI (the enabled switch lives on its own page: it may go on only once both models are on disk)
 const HELP_AI = { enabled: 'The master switch (set on System → AI; needs both models on disk)', night_batch: 'Night work (the night model) from the evening job\'s end until night_end (true/false)',
   day_answers: 'Day answers with the day model only, 9:00–15:40 (true/false)', night_model: 'The night model (Ollama tag, e.g. qwen2.5:7b-instruct, ~4.7 GB); download it from System → AI',
@@ -197,7 +193,7 @@ const HELP_TIPS = {
 // 🧹 archive and vacuum (section-scoped: enabled / day / time are generic names)
 const HELP_MAINT = {
   enabled: 'The weekly archive job runs (true/false). The Data page\'s Run now works either way',
-  archive_days: 'Rows older than this many days in the log tables (option chain snapshots, tips quotes, AI jobs, job runs, sent alerts) MOVE to data/archive.db; nothing is deleted (at least 30; the options replay reads up to 90)',
+  archive_days: 'Rows older than this many days in the log tables (option chain snapshots, tips quotes, AI jobs, job runs, sent alerts) MOVE to data/archive.db; nothing is deleted (at least 30)',
   vacuum: 'Compact the live database after the move so the space goes back to the disk (true/false; needs free disk about the size of the database)',
   day: 'Weekday the archive runs (monday … sunday)',
   time: 'Time the archive runs on that day (24-hour HH:MM, IST); a missed run catches up later the same day',

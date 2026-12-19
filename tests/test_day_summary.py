@@ -16,6 +16,7 @@ from backend.config import IST, AIConfig, AlertsConfig, AppConfig
 from backend.database.models import get_db, now_ist
 from backend.engine import real
 from backend.engine import schedule as sched
+from backend.options import rangebrk as rb
 from tests.test_alerts import FakeTG
 from tests.test_login import LoginState
 
@@ -28,7 +29,7 @@ def at(hh, mm, d=16):
 
 FULL = {"real": {"value": 308793.0, "today": -1702.0, "stops": ["LAURUSLABS"], "failed": 0, "tomorrow": {"buys": 3, "exits": 1}},
         "paper": [{"name": "E+", "value": 311153.0, "today": -1751.0, "stops": 1, "marks_at": "18:30"}],
-        "options": {"tag": "paper", "value": 299417.0, "today": -583.0, "trades": 1, "result": "VWAP stop"},
+        "options": {"tag": "paper", "value": 4200.0, "today": -583.0, "trades": 1, "result": "CE stop (NIFTY)"},
         "ai": {"ran": False, "after": "18:34", "parts": ["notes", "why", "suggestions", "ratings"]}}
 
 
@@ -70,7 +71,7 @@ def test_message_shape_every_book():
         "🌙 <b>Day summary · Mon 16 Nov</b>",
         "💰 Real · ₹3,08,793 · today −₹1,702 · 1 stop hit (LAURUSLABS) · 0 orders failed · tomorrow 3 BUYs 1 EXIT",
         "📝 Paper E+ · ₹3,11,153 · today −₹1,751 · 1 stop hit",
-        "🧩 Options · paper · ₹2,99,417 · today −₹583 · 1 trade · VWAP stop",
+        "🧩 Options · paper · NIFTY range breakout · today −₹583 · 1 trade · CE stop (NIFTY) · since the start +₹4,200",
         "🤖 AI · tonight after 6:34 PM: notes, why, suggestions, ratings"]
 
 
@@ -80,8 +81,9 @@ def test_message_leaves_out_books_with_nothing_and_says_when_paper_marks():
     lines = msg.day_summary(parts, DAY).split("\n")
     assert lines[1:] == ["📝 Paper E+ · ₹3,11,153 · today at the 6:30 PM mark", "🤖 AI · 4 notes · 2 suggestions · 11 rated"]
     assert msg.day_summary({}, DAY) is None
-    o = msg.day_summary({"options": {"tag": "paper", "value": 3e5, "today": 0.0, "trades": 0, "result": "no break by 11:00 AM"}}, DAY)
-    assert o.endswith("🧩 Options · paper · ₹3,00,000 · today +₹0 · no trade · no break by 11:00 AM") and "AI ·</i>" not in o
+    o = msg.day_summary({"options": {"tag": "paper", "value": 0.0, "today": 0.0, "trades": 0, "result": "no close outside 25,650–25,760 by 2:30 PM"}}, DAY)
+    assert o.endswith("🧩 Options · paper · NIFTY range breakout · today +₹0 · no trade · no close outside 25,650–25,760 by 2:30 PM · since the start +₹0") \
+        and "AI ·</i>" not in o
 
 
 # --- the facts ------------------------------------------------------------------------------------------------------------------------
@@ -109,10 +111,10 @@ def test_real_part_reads_value_today_stops_and_failed(cfg):
 
 
 def test_options_and_ai_parts(cfg):
-    with get_db() as conn:
-        conn.execute("INSERT INTO options_days (day, payload) VALUES (?, ?)",
-                     (DAY, json.dumps({"day": DAY, "trades": 1, "pnl": -583.0, "equity": 299417.0, "result": "VWAP stop", "why": "VWAP stop"})))
-    assert daysum.options_part(cfg, DAY) == {"tag": "paper", "value": 299417.0, "today": -583.0, "trades": 1, "result": "VWAP stop", "afternoon": False}
+    rb._save_day({**rb.new_day(DAY), "entries": 1, "done": {"t": "11:20 AM", "why": "1 entries"}})
+    rb._insert_trade({"day": DAY, "n": 1, "mode": "paper", "state": "closed", "side": "CE", "strike": 25100.0, "qty": 75, "entry_px": 150.0,
+                      "exit_px": 142.0, "net": -583.0, "why": "stop"})
+    assert daysum.options_part(cfg, DAY) == {"tag": "paper", "value": -583.0, "today": -583.0, "trades": 1, "result": "CE stop (NIFTY)"}
     assert daysum.options_part(cfg, "2026-11-17") is None
     assert [k for k, _ in daysum.PARTS] == ["real", "paper", "options", "ai"]                # no futures / flow part any more
     assert daysum.ai_part(cfg, DAY) is None                                                  # the AI off

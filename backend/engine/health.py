@@ -88,11 +88,11 @@ def checks(config: AppConfig, has_token: bool, follow_as_of=None) -> list[dict]:
     opt_age = _days(opt_as_of)
     out.append({"key": "opt_contracts", "name": "Options contracts", "ok": True, "warn": bool(opt_age is not None and opt_age > 4),
                 "state": f"as of {opt_as_of}" + (f" · {opt_age} d old" if opt_age else "") if opt_as_of else "none yet",
-                "detail": f"{n_opt} NIFTY weekly option rows (near and next expiry)" if opt_as_of else "filled by the options book's first tick of the day", "at": None})
+                "detail": f"{n_opt} NIFTY weekly option rows (near and next expiry)" if opt_as_of else "filled by the NIFTY range breakout's first tick of the day", "at": None})
     snap_h = _ago(opt_snap["ts"]) if opt_snap else None
     out.append({"key": "opt_chain", "name": "Option chain", "ok": True, "warn": bool(snap_h is not None and snap_h > 30),
                 "state": f"{snap_h:g} h ago · {opt_snap['kind']}" if snap_h is not None else "none yet",
-                "detail": f"last snapshot of expiry {opt_snap['expiry']}" if opt_snap else "9:30, the bias window, every minute while open, 15:30", "at": opt_snap["ts"] if opt_snap else None})
+                "detail": f"last snapshot of expiry {opt_snap['expiry']}" if opt_snap else "at each NIFTY range breakout entry", "at": opt_snap["ts"] if opt_snap else None})
     out.extend(_ai_rows(config))
     try:                                                    # 💡 Tips: the reader and its quotes
         from backend.tips import track as tips_track

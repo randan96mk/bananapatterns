@@ -8,8 +8,10 @@
   filled SYM / unfilled SYM / yes   💰 Real fill confirmation: filled confirms a booked BUY (its stop is then watched
                                  and may send an EXIT); unfilled asks first and removes it from tracking on `yes`
                                  within 10 min (nothing is ever sent by either)
-  opt / opt close / opt hold   the options book: today's status and the open position; close it now; no new
-                               entries today
+  opt                          🧩 NIFTY range breakout: the range in use, today's state, the open position
+  high N / low N / range A B   🧩 change the range's high, low or both (until the first entry; checked first); the
+                               9:15 AM alert's buttons: ✅ Keep · ⬆️ Edit high · ⬇️ Edit low (then send the number,
+                               ✅ Confirm / ↩ Cancel) · ⏸ Skip today
   ai / ai stop / ai start      🤖 the local AI: one status line; the full stop (unload, empty the queue); clear it
   sugg / accept N / yes N / dismiss N [wrong|knew|later] / why N   🤖 suggestions: the open list; accept #N (exit and
                                hold need `yes N` within 10 min; a skip goes straight through); dismiss with a reason;
@@ -47,10 +49,21 @@ logger = setup_logger("bot")
 
 STALE_SEC = 120
 MORNING_WORDS = ("skip", "unskip", "hold", "full")         # full SYM: 🤖 the rule size restored this morning (AI view)
-OPTIONS_WORDS = ("close", "hold")
+RANGE_WORDS = ("high", "low", "range")                       # 🧩 "high 25760" · "low 25650" · "range 25650 25760"
 AI_WORDS = ("stop", "start", "rerun")
 FILL_WORDS = ("filled", "unfilled")                         # 💰 Real: confirm a booked BUY's fill / remove one never filled
 SUGG_WORDS = ("sugg", "accept", "yes", "dismiss", "why")     # 🤖 suggestions: "accept 3", "dismiss 3 wrong", "why 3"
+
+
+def _number(x: str):
+    """'25755' / '25,755' / '25755.5' -> a float; None when it is not a plain number."""
+    try:
+        v = float(str(x).replace(",", ""))
+    except ValueError:
+        return None
+    return v if 0 < v < 1e7 else None
+
+
 TIPS_WORDS = ("tip", "take", "skip", "exit", "trail", "pause", "resume", "stop", "add")   # 💡 with a hint number: "take 12 2", "skip 12"
 
 
@@ -111,8 +124,16 @@ class BotCommands:
                 if self.clock().timestamp() - m.get("date", 0) <= STALE_SEC:
                     handled += int(self._say(notifier, self.fills(w0, parts[1].upper() if len(parts) > 1 else "")))
                 continue
-            if parts[0].lower() in ("opt", "/opt"):                                                # "opt" / "opt close" / "opt hold"
-                parts = ["/opt" + (parts[1].lower() if len(parts) > 1 and parts[1].lower() in OPTIONS_WORDS else "")] + parts[2:]
+            if w0 in RANGE_WORDS and len(parts) > 1:                                                # 🧩 "high 25760" / "range 25650 25760"
+                if self.clock().timestamp() - m.get("date", 0) <= STALE_SEC:
+                    handled += int(self._say(notifier, self.nrange_typed(parts)))
+                continue
+            if len(parts) == 1 and _number(parts[0]) is not None:                                   # 🧩 the number after ⬆️ Edit high / ⬇️ Edit low
+                if self.clock().timestamp() - m.get("date", 0) <= STALE_SEC:
+                    handled += int(self.nrange_number(_number(parts[0]), notifier))
+                continue
+            if parts[0].lower() in ("opt", "/opt"):                                                # "opt": the range breakout's status
+                parts = ["/opt"] + parts[1:]
             if parts[0].lower() in ("ai", "/ai"):                                                  # "ai" / "ai stop" / "ai start"
                 parts = ["/ai" + (parts[1].lower() if len(parts) > 1 and parts[1].lower() in AI_WORDS else "")] + parts[2:]
             if parts[0].lower() in MORNING_WORDS:          # the reminder's reply: "skip NRL" / "hold", no slash needed
@@ -167,7 +188,7 @@ class BotCommands:
             return False
         action, _, sym = (cq.get("data") or "").partition(":")
         toast = {"w": self.watch, "m": self.mute, "c": self.chart, "b": self.bought, "q": self.quiet,
-                 "r": self.report}.get(
+                 "r": self.report, "nr": self.nrange_button}.get(
             action, lambda s, n: "")(
             sym, notifier)
         try:
@@ -304,20 +325,96 @@ class BotCommands:
                 "nothing was sent")
 
     def options(self, command: str) -> str:
-        """opt: today's status and the open position · opt close: close it now (the result) · opt hold: no
-        new entries today (an open position keeps its exits). Paper only, like the book."""
-        from backend.options import book
+        """opt: the NIFTY range breakout's range in use, today's state and the open position (read-only)."""
+        from backend.options import rangebrk as rb
+        return msg.nrange_status(rb.state(self.state.config, self.clock()))
+
+    # --- 🧩 NIFTY range breakout: the 9:15 AM alert's buttons and the typed range edits ---
+
+    def nrange_typed(self, parts: list) -> str:
+        """high N · low N · range A B: saved at once (source telegram) after the same checks as the website."""
+        from backend.options import rangebrk as rb
+        want = rb.parse_typed(parts)
+        if not want:
+            return "Use: <b>high 25760</b> · <b>low 25650</b> · <b>range 25650 25760</b>"
         cfg, now = self.state.config, self.clock()
-        if command == "/optclose":
+        before = (rb.day_row(rb.range_day(cfg, now).isoformat()) or {}).get("range") or {}
+        try:
+            d = rb.set_range(cfg, source="telegram", now=now, client=getattr(self.state, "client", None), **want)
+        except ValueError as exc:
+            return f"⚠️ Not saved: {msg.escape(str(exc))} · send again"
+        rb.clear_pending()
+        return self._nrange_saved(d, before, now)
+
+    def _nrange_saved(self, d: dict, before: dict, now) -> str:
+        from backend.options import rangebrk as rb
+        r = d["range"]
+        bits = []
+        for side in ("high", "low"):
+            if before.get(side) != r[side]:
+                bits.append(f"{side} {rb.num(before.get(side))} → {rb.num(r[side])}")
+            else:
+                bits.append(f"{side} unchanged ({rb.num(r[side])})")
+        return (f"✅ Saved · <b>{rb.num(r['low'])} – {rb.num(r['high'])}</b> · " + " · ".join(bits)
+                + f" · set by you in Telegram {ampm(now)} · {msg.escape(rb.day_label(d['day']))} · the website shows it now")
+
+    def nrange_number(self, value: float, notifier: Notifier) -> bool:
+        """The number typed after ⬆️ Edit high / ⬇️ Edit low: the proposal with ✅ Confirm / ↩ Cancel (nothing saved yet).
+        A plain number with nothing waiting is not answered."""
+        from backend.options import rangebrk as rb
+        now = self.clock()
+        p = rb.pending(now)
+        if not p or not p.get("ask"):
+            return False
+        try:
+            pr = rb.propose(self.state.config, value, now, getattr(self.state, "client", None))
+        except ValueError as exc:
+            return self._say(notifier, f"⚠️ Not saved: {msg.escape(str(exc))} · send again")
+        o, n = pr["old"], pr["new"]
+        other = "low" if pr["side"] == "high" else "high"
+        html = (f"📦 New range {rb.num(n['low'])} – <b>{rb.num(n['high'])}</b> · {rb.num(n['high'] - n['low'])} pts\n"
+                f"{pr['side']} {rb.num(o[pr['side']])} → {rb.num(n[pr['side']])} · {other} unchanged")
+        return notifier.send(f"bot|{uuid.uuid4().hex}", "bot", html, buttons=[[("✅ Confirm", None, "nr:ok"), ("↩ Cancel", None, "nr:no")]])
+
+    def nrange_button(self, arg: str, notifier: Notifier) -> str:
+        """nr:keep · nr:hi · nr:lo · nr:skip · nr:ok · nr:no (the 9:15 AM range alert and the proposal under it)."""
+        from backend.options import rangebrk as rb
+        cfg, now = self.state.config, self.clock()
+        day = rb.range_day(cfg, now).isoformat()
+        d = rb.ensure_day(day, now)
+        r = d.get("range") or {}
+        rng = f"{rb.num(r.get('low'))} – {rb.num(r.get('high'))}"
+        if arg == "keep":
+            rb.clear_pending()
+            self._say(notifier, f"✅ Range kept · {rng} · locks at the first entry")
+            return "Range kept"
+        if arg in ("hi", "lo"):
+            if d.get("locked"):
+                self._say(notifier, f"⚠️ The range locked at the first entry ({msg.escape(d.get('locked_t') or '')}) · it stays {rng} today")
+                return "Locked"
+            side, other = ("high", "low") if arg == "hi" else ("low", "high")
+            rb.ask_edit(side, now)
+            self._say(notifier, f"Send the new <b>{side}</b> (now {rb.num(r.get(side))}), e.g. {rb.num((r.get(side) or 0) + (20 if side == 'high' else -10))} · "
+                                f"the {other} stays {rb.num(r.get(other))}")
+            return f"Send the new {side}"
+        if arg == "skip":
+            rb.skip_today(cfg, True, "telegram", now)
+            self._say(notifier, f"⏸ No entries {msg.escape(rb.day_label(day))} · an open position keeps its exits · undo on the website")
+            return "Skipped today"
+        if arg == "ok":
+            before = dict(r)
             try:
-                res = book.close_now(cfg, self.state.client, now)
+                d = rb.confirm(cfg, now, getattr(self.state, "client", None))
             except ValueError as exc:
-                return f"Not changed: {msg.escape(str(exc))}."
-            return msg.options_exit("closed by you", res["trade"])
-        if command == "/opthold":
-            book.hold_today(cfg, now, "hold today (Telegram)")
-            return "⏸ No new options entries today; an open position keeps its exits.\n" + msg.options_status(book.summary(cfg, now))
-        return msg.options_status(book.summary(cfg, now))
+                self._say(notifier, f"⚠️ Not saved: {msg.escape(str(exc))}")
+                return "Not saved"
+            self._say(notifier, self._nrange_saved(d, before, now))
+            return "Saved"
+        if arg == "no":
+            rb.clear_pending()
+            self._say(notifier, f"↩ Cancelled · the range stays {rng}")
+            return "Cancelled"
+        return ""
 
     def ai(self, command: str) -> str:
         """ai: one status line · ai stop: the full stop (every model unloaded, the queue emptied; the RAM freed) ·
@@ -474,7 +571,7 @@ class BotCommands:
             return self._say(notifier, self.suggestions(command, arg))
         if command in ("/skip", "/unskip", "/hold", "/full"):
             return self._say(notifier, self.morning(command, arg, notifier))
-        if command in ("/opt", "/optclose", "/opthold"):
+        if command == "/opt":
             return self._say(notifier, self.options(command))
         if command == "/login":
             if send_login_link(st, notifier, "requested", f"bot-login|{uuid.uuid4().hex}", now):
@@ -508,6 +605,5 @@ class BotCommands:
         if command in ("/start", "/help"):
             return self._say(notifier, "Commands: /login · /status · /top (next session's plan) · /watch [SYM] · "
                                        "/unwatch SYM · /mute SYM · /chart SYM · skip SYM / unskip SYM / hold / full SYM (today's real "
-                                       "BUYs, before the send) · filled SYM / unfilled SYM (a real BUY's fill: confirm it, or remove it with yes) · opt / opt close / opt hold (the options "
-                                       "book) · ai / ai stop / ai start / ai rerun (the local AI) · sugg / accept N / yes N / dismiss N [wrong|knew|later] / why N (the AI's suggestions) · ask &lt;question&gt; (ask the app) · tips / tip N / take N [lots|half] / skip N / exit N / trail N &lt;px&gt; / stop N &lt;px&gt; / add N / pause N / resume N / tips channels / transcript [day] [app] (💡 Tips; transcript: the day's channel text as a .txt). Buttons under alerts: Watch, Mute, Chart, I bought.")
+                                       "BUYs, before the send) · filled SYM / unfilled SYM (a real BUY's fill: confirm it, or remove it with yes) · opt (the NIFTY range breakout) · high N / low N / range A B (its range) · ai / ai stop / ai start / ai rerun (the local AI) · sugg / accept N / yes N / dismiss N [wrong|knew|later] / why N (the AI's suggestions) · ask &lt;question&gt; (ask the app) · tips / tip N / take N [lots|half] / skip N / exit N / trail N &lt;px&gt; / stop N &lt;px&gt; / add N / pause N / resume N / tips channels / transcript [day] [app] (💡 Tips; transcript: the day's channel text as a .txt). Buttons under alerts: Watch, Mute, Chart, I bought.")
         return False

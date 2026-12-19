@@ -18,34 +18,38 @@ STRATEGY = {"E": "Trend Breakout E+"}
 
 
 def _options_summary(config: AppConfig) -> Optional[dict]:
-    """🧩 The options book's summary (None until it has started, or on a failure: Home never blanks for it)."""
+    """🧩 The NIFTY range breakout (paper) for Home: P&L since the start, today, the open option, today's range and
+    state (None until it has a row, or on a failure: Home never blanks for it). Its own rows only: no Kite call."""
     try:
-        from backend.options import book
-        s = book.summary(config)
-        return s if s.get("started") else None
+        from backend.options import rangebrk as rb
+        if not rb.has_book():
+            return None
+        now = datetime.now(IST)
+        day = now.date().isoformat()
+        d = rb.day_row(day)
+        o = rb.open_trade()
+        p = rb.day_pnl(day)
+        curve = rb.net_by_day()
+        return {"started": True, "net": curve[-1][1] if curve else 0.0, "today": p["net"], "open": o, "status": rb.status(config, d, o, now),
+                "range": (d or {}).get("range"), "killed": bool(config.options.kill), "curve": curve}
     except Exception:
         return None
 
 
 def _options_rows(os_: Optional[dict]) -> list:
-    """The open option buy as Home position rows (book 'options', account 'Options · paper'): the bought leg is long
-    with the premium stop, the hedge (when on) short with no stop of its own (it exits with the bought leg)."""
+    """The open option buy as a Home position row (book 'options', account 'Options · paper'): long, the premium stop as
+    its stop, P&L after the entry charges."""
     o = (os_ or {}).get("open")
     if not o:
         return []
-    out = []
-    for leg in o["legs"]:
-        bought = leg["leg"] == "bought"
-        now, entry, qty = leg["last"], leg["entry"], leg["qty"]
-        stop = o["stop_premium"] if bought else None
-        strat = f"NIFTY {o['bias'].lower()} option buy" + (" (hedged)" if o.get("hedged") else "")
-        out.append({"book": "options", "account": "Options · paper", "strategy": strat,
-                    "symbol": f"NIFTY {leg['strike']:,.0f} {leg['type']}", "side": "long" if bought else "short", "qty": qty, "lots": o["lots"],
-                    "entry": entry, "now": now, "pnl": leg["pnl"], "pct": _pct(leg["pnl"], o.get("debit_rs") or entry * qty), "stop": stop,   # % of the premium paid
-                    "stop_dist": round((o["value"] - stop) / o["value"] * 100, 2) if bought and stop and o.get("value") else None,   # % of the value still to go
-                    "opened": o["opened_at"], "contract": leg["tradingsymbol"],
-                    "expiry": o["expiry"], "live": bool(o.get("marked_at"))})
-    return out
+    now, entry, qty = o.get("last_px") or o["entry_px"], o["entry_px"], o["qty"]
+    pnl = round((now - entry) * qty - float(o.get("charges_in") or 0), 2)
+    stop = o.get("prem_stop")
+    return [{"book": "options", "account": "Options · paper", "strategy": f"NIFTY range breakout · entry {o['n']}",
+             "symbol": f"NIFTY {o['strike']:,.0f} {o['side']}", "side": "long", "qty": qty, "lots": o["lots"],
+             "entry": entry, "now": now, "pnl": pnl, "pct": _pct(pnl, entry * qty), "stop": stop,
+             "stop_dist": round((now - stop) / now * 100, 2) if stop and now else None,
+             "opened": o["entry_at"], "contract": o["tradingsymbol"], "expiry": o.get("expiry"), "live": bool(o.get("last_px"))}]
 
 
 def _pct(pnl, value):
@@ -247,15 +251,15 @@ def drift(pos: list, cv: dict, n: int = 30) -> dict:
 
 
 def curves(config: AppConfig) -> dict:
-    """{book: [[day, equity]]}: the swing accounts and the options book from their daily equity."""
+    """{book: [[day, equity]]}: the swing accounts from their daily equity, the NIFTY range breakout from its P&L since the start."""
     from backend.engine import paper
     out = {"real": _equity("real_equity")}
     for k in paper.variants(config):
         out[f"paper_{k}"] = _equity("paper_equity", k)
-    try:                                                    # 🧩 the options book (one paper account)
-        from backend.options import book as obook
-        if obook.has_account():
-            out["options"] = _equity("options_equity")
+    try:                                                    # 🧩 the NIFTY range breakout: P&L since the start, per day
+        from backend.options import rangebrk as rb
+        if rb.has_book():
+            out["options"] = [[d, v] for d, v in rb.net_by_day()]
     except Exception:
         pass
     return {k: v for k, v in out.items() if v}
@@ -491,7 +495,7 @@ def close_pulse(config: AppConfig) -> dict:
 def facts(config: AppConfig, accts: dict, pos: list, curve: list) -> dict:
     """One fact per account card (the bottom-left of the card): today's high / low, Real's capital in use and
     slots, each paper book vs NIFTY and its filter state, Follow's open book and the breakouts it buys at the next
-    open, the options book's position."""
+    open, the NIFTY range breakout's position and range."""
     out = {}
     if curve:
         hi = max(curve, key=lambda x: x[1])
@@ -516,7 +520,7 @@ def facts(config: AppConfig, accts: dict, pos: list, curve: list) -> dict:
         out["follow"] = {"open": f.get("open"), "open_pnl": f.get("open_pnl"), "pending": f.get("pending")}
     op = accts.get("options")
     if op:
-        out["options"] = {"open": op.get("positions"), "status": op.get("status"), "bias": op.get("bias"), "lots": op.get("lots"), "max_lots": config.options.max_lots,
+        out["options"] = {"open": op.get("positions"), "status": op.get("status"), "lots": op.get("lots"), "range": op.get("range"),
                           "killed": op.get("killed"), "mode": op.get("mode")}
     return out
 
@@ -554,13 +558,12 @@ def overview(config: AppConfig, quote=None) -> dict:
             accts[b]["spark_nifty"] = spark_nifty("paper_equity", k, a["account"].get("capital") or 0)
         except Exception:
             pass
-    if opt_s:                                               # 🧩 the options book (paper): equity, today, the open position
+    if opt_s:                                               # 🧩 the NIFTY range breakout (paper): P&L since the start, today, the open option
         last = cv.get("options", [])[-1][0] if cv.get("options") else None
         o = opt_s.get("open")
-        accts["options"] = {"name": "Options", "value": opt_s["equity"], "net": opt_s["net"], "return": opt_s["return"], "last_day": last,
-                            "day_pnl": opt_s.get("mtm_today") or 0.0, "positions": 1 if o else 0, "lots": o["lots"] if o else 0, "bias": (o or {}).get("bias") or (opt_s.get("bias") or {}).get("state"),
-                            "status": (opt_s.get("today") or {}).get("status"), "mode": "paper", "killed": bool((opt_s.get("guards") or {}).get("kill")),
-                            "margin_pct": round(100 * ((opt_s.get("margin") or {}).get("est") or 0) / opt_s["capital"], 1) if opt_s.get("capital") else None,
+        accts["options"] = {"name": "Options", "value": opt_s["net"], "net": opt_s["net"], "return": None, "last_day": last,
+                            "day_pnl": opt_s.get("today") or 0.0, "positions": 1 if o else 0, "lots": o["lots"] if o else 0,
+                            "status": opt_s.get("status"), "mode": "paper", "killed": opt_s.get("killed"), "range": opt_s.get("range"),
                             "spark": [e for _, e in cv.get("options", [])[-30:]], "spark_nifty": []}
     try:                                                    # 📈 Follow: every breakout bought blindly (read-only)
         from backend.engine import follow

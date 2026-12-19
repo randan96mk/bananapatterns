@@ -119,24 +119,27 @@ def paper_summary(config: AppConfig) -> dict:
 
 
 def options_summary(config: AppConfig) -> dict:
-    """The options book: today's state, the open position, the guards (VIX, event day, daily loss), the chain line."""
-    from backend.options import book
-    s = book.summary(config)
-    t, o, g, c = s.get("today") or {}, s.get("open"), s.get("guards") or {}, s.get("chain") or {}
-    return {"started": s.get("started"), "equity": s.get("equity"), "net": s.get("net"), "mtm_today": s.get("mtm_today"),
-            "today": _pick_keys(t, ("date", "status", "why", "gap_pct", "vix", "trades", "realised", "hold", "no_data")),
-            "bias": _pick_keys(s.get("bias") or {}, ("state", "at", "score", "line")),
-            "open": _pick_keys(o, ("bias", "expiry", "lots", "entry", "debit_rs", "value", "value_rs", "pnl", "stop_premium", "target_value", "opened_at", "near_stop",
-                                   "legs")) if o else None,
-            "guards": {k: g.get(k) for k in ("kill", "enabled", "hold", "event_day", "daily_loss", "vix", "window", "trades")},
-            "chain": _pick_keys(c, ("at", "spot", "pcr", "walls", "line", "score", "vix"))}
+    """🧩 The NIFTY range breakout: today's range (who set it, locked), the state, the entries, the open position."""
+    from backend.options import rangebrk as rb
+    s = rb.state(config)
+    r = s.get("range") or {}
+    return {"day": s.get("day"), "status": s.get("status"), "entries": s.get("entries"), "entries_max": s.get("entries_max"),
+            "range": _pick_keys(r, ("high", "low", "width", "set_by", "locked", "locked_t")), "no_trade": s.get("no_trade"),
+            "open": _pick_keys(s["position"], ("option", "now", "pnl", "target", "stop", "prem_stop", "time_exit")) if s.get("position") else None,
+            "switches": _pick_keys(s.get("switches") or {}, ("enabled", "paper", "telegram", "kill"))}
 
 
 def options_days(config: AppConfig, limit: int) -> dict:
-    """The last `limit` options days: date, status, bias, trades, P&L, why."""
-    from backend.options import book
-    rows = [_pick_keys(d, ("date", "day", "status", "bias", "trades", "pnl", "realised", "why", "vix", "hold", "no_data")) for d in book.days(limit)]
-    return {"days": rows}
+    """The last `limit` range-breakout days: the range, entries, P&L, how it ended or why there was no trade."""
+    from backend.options import rangebrk as rb
+    out = []
+    for d in rb.day_rows()[-limit:][::-1]:
+        if not (d.get("entries") or d.get("no_trade") or d.get("done")):
+            continue
+        r = d.get("range") or {}
+        out.append({"day": d["day"], "range": f"{r.get('low')}-{r.get('high')}", "source": r.get("source"), "entries": d.get("entries") or 0,
+                    "pnl": rb.day_pnl(d["day"])["net"], "no_trade": d.get("no_trade"), "done": (d.get("done") or {}).get("why")})
+    return {"days": out}
 
 
 def trades(config: AppConfig, book: str, days: int) -> dict:
@@ -152,8 +155,10 @@ def trades(config: AppConfig, book: str, days: int) -> dict:
         s = paper.summary(config)
         rows = [t for a in (s.get("accounts") or {}).values() for t in a.get("trades") or []] if s.get("started") else []
     else:
-        from backend.options import book as obook
-        rows = obook.trades(100)
+        from backend.options import rangebrk as rb
+        rows = [{"symbol": f"NIFTY {t['strike']:.0f} {t['side']}", "side": t["side"], "qty": t["qty"], "lots": t["lots"], "day": t["day"],
+                 "in": t["day"], "out": t["day"], "entry": t["entry_px"], "exit": t.get("exit_px"), "net": t.get("net"), "why": rb.WHY.get(t.get("why")),
+                 "opened_at": t.get("entry_at"), "closed_at": t.get("exit_at")} for t in rb.trades("state = 'closed'", order="id DESC LIMIT 100")]
     return {"book": book, "days": days, "trades": [_pick_keys(t, keys) for t in _recent(rows, days)][:40]}
 
 
@@ -253,8 +258,8 @@ TOOLS: dict[str, dict] = {
     "real_morning": {"fn": real_morning, "args": {"day": str}, "help": "the Real morning plan of a day: orders, skips, cash, free slots"},
     "real_summary": {"fn": real_summary, "args": {}, "help": "the Real book: account, positions, next orders, trade tally"},
     "paper_summary": {"fn": paper_summary, "args": {}, "help": "the Paper book: account, positions, next orders"},
-    "options_summary": {"fn": options_summary, "args": {}, "help": "the options book: today's state, the open option buy, VIX, the chain line"},
-    "options_days": {"fn": options_days, "args": {"limit": int}, "help": "the last N options days: status, bias, trades, P&L"},
+    "options_summary": {"fn": options_summary, "args": {}, "help": "the NIFTY range breakout: today's range, state, entries, the open option"},
+    "options_days": {"fn": options_days, "args": {"limit": int}, "help": "the last N NIFTY range breakout days: range, entries, P&L, no-trade reason"},
     "trades": {"fn": trades, "args": {"book": str, "days": int}, "help": "trades closed in the last N days in a book: real, paper or options"},
     "filings": {"fn": filings, "args": {"symbol": str, "days": int}, "help": "a stock's exchange filings and deals of the last N days"},
     "notes": {"fn": notes_tool, "args": {"symbol": str, "days": int}, "help": "the AI's notes on a stock (filing, deal, why) of the last N days"},

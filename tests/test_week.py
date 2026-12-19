@@ -18,6 +18,7 @@ from backend.alerts.jobs import Scheduler
 from backend.config import IST, AIConfig, AlertsConfig, AppConfig
 from backend.database.models import get_db, now_ist
 from backend.engine import week as wk
+from backend.options import rangebrk as rb
 from tests.test_ai_infra import NIGHT, no_brokers
 from tests.test_ai_notes import FakeNotes
 from tests.test_ai_view import bars, view_row
@@ -83,7 +84,8 @@ def seed_trades():
     cash("real_trades", "LATER", 100, 110, 777.0, FRI, "2026-11-16")
     _ins("INSERT INTO futures_trades (account, payload) VALUES (?, ?)", "paper_long",
          json.dumps({"symbol": "HDFC", "side": "long", "entry": 100, "exit": 98, "net": -400.0, "in": MON, "out": TUE, "days": 1, "why": "stop"}))
-    _ins("INSERT INTO options_trades (day, payload) VALUES (?, ?)", THU, json.dumps({"bias": "bull", "credit": 50, "cost": 20, "net": 1200.0, "label": "target", "in": "9:50 AM", "out": "10:05 AM"}))
+    rb._insert_trade({"day": THU, "n": 1, "mode": "paper", "state": "closed", "side": "CE", "strike": 25100.0, "qty": 75, "entry_px": 150.0,
+                      "exit_px": 166.0, "net": 1200.0, "why": "target", "entry_t": "9:50 AM", "exit_t": "10:05 AM"})
     _ins("INSERT INTO flow_positions (day, symbol, status, payload) VALUES (?, ?, 'closed', ?)", MON, "SBIN",
          json.dumps({"symbol": "SBIN", "side": "long", "entry": 800, "net": 300.0, "reason": "target"}))
     _ins("INSERT INTO flow_positions (day, symbol, status, payload) VALUES (?, ?, 'open', ?)", MON, "OPEN", json.dumps({"symbol": "OPEN", "net": 5.0}))
@@ -136,8 +138,8 @@ def test_curve_normalised_to_the_week_start_and_nifty():
 
 def test_curve_sums_books_and_carries_a_missing_day():
     seed_curve()
-    for d, e in (("2026-11-06", 50_000), (MON, 50_000), (WED, 51_000)):                          # options: Tue missing
-        _ins("INSERT INTO options_equity (day, equity, gross) VALUES (?, ?, ?)", d, e, e)
+    for d, e in (("2026-11-06", 50_000), (MON, 50_000), (WED, 51_000)):                          # paper E+: Tue missing
+        _ins("INSERT INTO paper_equity (account, day, equity, gross) VALUES ('E', ?, ?, ?)", d, e, e)
     c = {x["t"]: x["all_books"] for x in wk.week(W, TODAY)["curve"]}
     assert c[TUE] == round((99_000 + 50_000) / 150_000 * 100 - 100, 2) and c[WED] == round((101_000 + 51_000) / 150_000 * 100 - 100, 2)
 
