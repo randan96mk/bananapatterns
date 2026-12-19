@@ -1,4 +1,4 @@
-import React, { useEffect, useRef, useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import * as api from '../services/api';
 import { useLiveOr, push } from '../services/live';
 import AttentionStrip from './AttentionStrip';
@@ -6,14 +6,17 @@ import { NextChip } from './NextUp';
 import { Switch, Seg } from './ui2';
 import { AiWhy } from './AiDot';
 import { GuideLink } from './PeBuyerPage';
+import NrChart from './NrChart';
 
-// 🧩 NIFTY range breakout · buy CE / PE · 3-min (paper; Real is not wired yet). The range is the previous session's NIFTY
+// 🧩 NIFTY range breakout · buy CE / PE · 3-min (paper by default; Real = Kite orders tagged bprange, on only after typing
+// REAL in the confirm). The range is the previous session's NIFTY
 // high / low (saved at 3:20 PM for the next trading day), editable here or in Telegram until the first entry. From 9:25 AM
 // a CLOSED 3-minute candle above the range buys the CE nearest delta 0.70, below it the PE nearest −0.70 (nearest weekly,
 // 1 lot, the ask). Exits: target NIFTY +70 from the entry close, stop NIFTY −35, premium stop −40, 3:10 PM, kill, Exit now.
 // A second entry only after a stop and a close back inside the range. Reads GET /api/options (stream topic "options");
 // the range, skip, switches, rules and Exit now go through POST /options/range(/reset), /options/skip, PUT /options/switch,
-// PUT /options/rules and POST /options/exit. Every number and 12-hour IST label comes from the server.
+// PUT /options/rules and POST /options/exit; the day chart (NrChart.jsx) reads GET /options/chart. Every number and 12-hour
+// IST label comes from the server.
 
 const N = (v) => (v == null || v === '' || Number.isNaN(+v) ? null : +v);
 const f0 = (v) => (N(v) == null ? '—' : Math.round(+v).toLocaleString('en-IN'));
@@ -24,7 +27,6 @@ const tone = (v) => (N(v) == null ? '' : +v > 0 ? 'up' : +v < 0 ? 'down' : '');
 const TONE = { ok: 'up', bad: 'down', warn: 'warn' };
 const ModeTag = ({ m }) => <span className={`pe-tag ${m === 'real' ? 'real' : 'paper'}`}>{m === 'real' ? 'REAL' : 'PAPER'}</span>;
 const WHY_BAD = new Set(['stop (NIFTY)', 'stop (premium)', 'kill', 'exit now']);
-const COL = { warn: 'var(--warn)', bad: 'var(--bad)', ok: 'var(--ok)' };
 const SOURCE = { auto: 'auto', web: 'you · website', telegram: 'you · Telegram' };
 // A long " · " value on two fixed lines (each cut with … and the full text on hover), so a card keeps its size whatever the numbers
 const Two = ({ s, c = '' }) => {
@@ -34,80 +36,6 @@ const Two = ({ s, c = '' }) => {
   const h = Math.ceil(p.length / 2);
   return <span className={`mono l2 ${c}`} title={t}><span className="ln">{p.slice(0, h).join(' · ')}</span><span className="ln">· {p.slice(h).join(' · ')}</span></span>;
 };
-
-// Labels whose rows would overlap are pushed apart (at least `gap` px), keeping their order
-const spread = (ys, gap, lo, hi) => {
-  const o = ys.map((v, i) => ({ v, i })).sort((a, b) => a.v - b.v);
-  for (let k = 1; k < o.length; k++) o[k].v = Math.max(o[k].v, o[k - 1].v + gap);
-  const over = o.length ? o[o.length - 1].v - hi : 0;
-  if (over > 0) o.forEach((x) => { x.v = Math.max(lo, x.v - over); });
-  const out = []; o.forEach((x) => { out[x.i] = x.v; });
-  return out;
-};
-
-// The day chart: the closed 3-min NIFTY candles, the range band, each entry's close / stop / target lines and the markers
-function DayChart({ c }) {
-  const box = useRef(null);
-  const [W, setW] = useState(760);
-  useEffect(() => {
-    const el = box.current;
-    if (!el || typeof ResizeObserver === 'undefined') return undefined;
-    const ro = new ResizeObserver(([e]) => { const w = Math.round(e.contentRect.width); if (w > 0) setW(w); });
-    ro.observe(el);
-    return () => ro.disconnect();
-  }, []);
-  return <div ref={box}><DaySvg c={c} W={W} /></div>;
-}
-
-function DaySvg({ c, W }) {
-  const H = W < 600 ? 240 : 320, L = 8, R = W - 8, TOP = 30, BOT = H - 24;
-  const cs = c?.candles || [];
-  const rg = c?.range && N(c.range.high) != null && N(c.range.low) != null ? c.range : null;
-  const lines = (c?.lines || []).filter((l) => N(l.v) != null);
-  const vals = [...cs.flatMap((x) => [x.h, x.l]), ...(rg ? [rg.high, rg.low] : []), ...lines.map((x) => x.v)].filter((v) => N(v) != null);
-  if (!cs.length) {
-    return <p className="muted small rempty">No candles yet · the chart fills from 9:15 AM ({c?.day_label || 'today'}){rg ? ` · range ${f0(rg.low)} – ${f0(rg.high)}` : ''}.</p>;
-  }
-  let lo = Math.min(...vals), hi = Math.max(...vals);
-  const pad = Math.max((hi - lo) * 0.08, 2);
-  lo -= pad; hi += pad;
-  const y = (v) => TOP + (hi - v) / (hi - lo) * (BOT - TOP);
-  const slots = Math.max(cs.length, 30);
-  const step = (R - L) / slots;
-  const x = (i) => L + step * (i + 0.5);
-  const at = (hm) => {                                   // the candle that holds a "HH:MM" (its end for an entry close)
-    if (!hm) return null;
-    let i = cs.findIndex((k) => k.e === hm);
-    if (i < 0) { i = -1; cs.forEach((k, j) => { if (k.t <= hm) i = j; }); }
-    return i < 0 ? null : x(i);
-  };
-  const every = Math.ceil(cs.length / (W < 600 ? 5 : 10)) || 1;
-  const ly = spread(lines.map((l) => y(l.v) - 3), 12, 12, BOT - 2);
-  const marks = (c?.marks || []).filter((m) => N(m.v) != null && at(m.e) != null);
-  const bi = c?.back_inside;
-  return <svg className="gd-chart" viewBox={`0 0 ${W} ${H}`} role="img" aria-label="today's 3-minute NIFTY candles">
-    {rg && <><rect x={L} y={y(rg.high)} width={R - L} height={Math.max(1, y(rg.low) - y(rg.high))} style={{ fill: 'var(--blue)', fillOpacity: 0.08, stroke: 'var(--blue)' }} strokeDasharray="4 3" />
-      <text x={R - 2} y={y(rg.high) - 4} textAnchor="end" fontSize="10.5" style={{ fill: 'var(--blue)' }}>range high {f0(rg.high)}</text>
-      <text x={R - 2} y={y(rg.low) + 12} textAnchor="end" fontSize="10.5" style={{ fill: 'var(--blue)' }}>range low {f0(rg.low)}</text></>}
-    {lines.map((l, i) => {
-      const x0 = at(l.from) ?? L;
-      return <g key={l.k}><line x1={x0} x2={R} y1={y(l.v)} y2={y(l.v)} style={{ stroke: COL[l.c] || 'var(--muted)' }} strokeDasharray="5 4" />
-        <text x={Math.min(x0 + 4, R - 120)} y={ly[i]} fontSize="10.5" style={{ fill: COL[l.c] || 'var(--muted)' }}>{l.label}</text></g>;
-    })}
-    {cs.map((k, i) => {
-      const up = k.c >= k.o, col = up ? 'var(--ok)' : 'var(--bad)';
-      return <g key={k.t}><line x1={x(i)} x2={x(i)} y1={y(k.h)} y2={y(k.l)} style={{ stroke: col }} />
-        <rect x={x(i) - Math.min(5, step * 0.32)} y={y(Math.max(k.o, k.c))} width={Math.min(10, step * 0.64)} height={Math.max(1, Math.abs(y(k.o) - y(k.c)))} style={{ fill: col }} />
-        {i % every === 0 && <text x={x(i)} y={H - 6} fontSize="10" textAnchor="middle" style={{ fill: 'var(--muted)' }}>{k.label}</text>}</g>;
-    })}
-    {marks.map((m, i) => {
-      const mx = at(m.e);
-      return <g key={`${m.e}${i}`}><circle cx={mx} cy={y(m.v)} r="5" fill="none" strokeWidth="2" style={{ stroke: COL[m.c] || 'var(--warn)' }} />
-        <text x={mx} y={12 + (i % 2) * 12} fontSize="10.5" textAnchor={mx > W / 2 ? 'end' : 'start'} style={{ fill: COL[m.c] || 'var(--warn)' }}>{m.label}</text></g>;
-    })}
-    {bi && at(bi.e) != null && <text x={at(bi.e)} y={BOT - 4} fontSize="10.5" textAnchor={at(bi.e) > W / 2 ? 'end' : 'start'} style={{ fill: 'var(--muted)' }}>back inside {bi.t} · entry 2 armed</text>}
-  </svg>;
-}
 
 // Today's range: the high and the low, each editable on its own until the first entry (a Telegram line follows each save)
 function RangeCard({ d, busy, run }) {
@@ -167,29 +95,72 @@ function Check({ d }) {
   </div>;
 }
 
-function Switches({ d, busy, run }) {
+function Switches({ d, busy, run, onReal }) {
   const sw = d?.switches || {};
+  const k = d?.kite || {};
+  const [lots, setLots] = useState('');
+  const [cap, setCap] = useState('');
+  const [dirty, setDirty] = useState(false);
+  useEffect(() => { if (!dirty) { setLots(N(sw.kite_lots_max) == null ? '' : String(sw.kite_lots_max)); setCap(N(sw.day_loss_cap) == null ? '' : String(sw.day_loss_cap)); } },
+    [sw.kite_lots_max, sw.day_loss_cap, dirty]);
   const set = (name, on) => {
-    if (name === 'kill' && on && !window.confirm('Kill switch: close the open position now (if any) and block new entries until it is turned off?')) return;
+    if (name === 'real' && on) { onReal(); return; }
+    if (name === 'kill' && on && !window.confirm(`Kill switch: ${sw.real ? 'cancel the Kite orders, sell the open option at MARKET' : 'close the open position now'} (if any) and block new entries until it is turned off?`)) return;
     run(() => api.optionsSwitch(name, on));
   };
+  const save = async () => { if (await run(() => api.optionsRules({ values: { kite_lots_max: lots, day_loss_cap: cap } }))) setDirty(false); };
+  const inp = (v, setV, label) => <input className="pe-in" inputMode="decimal" value={v} disabled={busy || !d} aria-label={label}
+    onChange={(e) => { setV(e.target.value); setDirty(true); }} />;
   return <div className="rpanel pe-p">
     <div className="ph"><b>Switches</b><span className="r">this strategy only</span></div>
     <div className="pe-r"><Switch on={!!sw.enabled} disabled={busy || !d} onChange={(x) => set('enabled', x)} /><b>Enabled</b><span className="k">watches from {d?.watch_label || '—'}</span></div>
-    <div className="pe-r"><Switch on={!!sw.paper} disabled={busy || !d} onChange={(x) => set('paper', x)} /><b>Paper</b><span className="k">default · fills at the ask / bid</span></div>
-    <div className="pe-r"><Switch red on={false} disabled title={`Real (Kite) is ${sw.real_note || 'not wired yet'}`} /><b>Real (Kite)</b>
-      <span className="k warn">{sw.real_note || 'not wired yet'} · paper only for now</span></div>
-    <div className="pe-r"><Switch on={!!sw.telegram} disabled={busy || !d} onChange={(x) => set('telegram', x)} /><b>Telegram</b><span className="k">9:15 AM range · entries · exits · no-trade day</span></div>
-    <div className="pe-r"><Switch red on={!!sw.kill} disabled={busy || !d} onChange={(x) => set('kill', x)} /><b>Kill switch</b><span className="k">closes the position · no new entries</span></div>
-    <div className="rnote">Real stays locked until it is wired with its own confirm; paper is the default.</div>
+    <div className="pe-r"><Switch on={!!sw.paper} disabled={busy || !d} onChange={(x) => set('paper', x)} /><b>Paper</b><span className="k">default · fills at the ask / bid{sw.real ? ' · Real is on: new entries go to Kite' : ''}</span></div>
+    <div className="pe-r"><Switch red on={!!sw.real} disabled={busy || !d || (!sw.real && !k.login)} onChange={(x) => set('real', x)}
+      title={k.login ? 'real orders on Kite · type REAL to confirm' : 'log in to Kite first'} /><b>Real (Kite)</b>
+      <span className={`k ${k.login ? 'up' : 'warn'}`}>{k.login ? 'logged in ✓' : 'logged out · no new Kite entries'}</span></div>
+    <div className="pe-r"><Switch on={!!sw.telegram} disabled={busy || !d} onChange={(x) => set('telegram', x)} /><b>Telegram</b><span className="k">range · entries · exits · every Kite order</span></div>
+    <div className="pe-r"><Switch red on={!!sw.kill} disabled={busy || !d} onChange={(x) => set('kill', x)} /><b>Kill switch</b><span className="k">cancels Kite orders + exits at market · no new entries</span></div>
+    <div className="pe-r"><span className="k">Max lots on Kite</span>{inp(lots, setLots, 'max lots on Kite')}</div>
+    <div className="pe-r"><span className="k">Day loss cap (₹, 0 = off) · stops new real entries</span>{inp(cap, setCap, 'day loss cap')}</div>
+    {dirty && <div className="pe-r"><span className="k">not saved yet</span><button type="button" className="btn small" disabled={busy} onClick={save}>Save</button></div>}
+    <div className="rnote">Real on: every entry goes to Kite automatically (MARKET buy, {k.product || 'MIS'}, tag bprange, then an SL on Kite). Off again → the open position keeps its Kite stop; no new Kite entries.</div>
   </div>;
 }
 
+// The confirm before Real goes on: what it will do, and the typed word REAL
+function RealConfirm({ d, busy, run, onClose }) {
+  const [word, setWord] = useState('');
+  const r = d?.rules || {}, k = d?.kite || {};
+  const go = async () => { if (await run(() => api.optionsSwitch('real', true, word.trim()))) onClose(); };
+  return <div className="rpanel pe-p or-real">
+    <div className="ph"><b>⚠ Turn on Real (Kite)?</b></div>
+    <div className="or-realb">
+      <p>From the next signal, this strategy will place <b>real orders with real money</b> on your Kite account:</p>
+      <ul>
+        <li>Entry: BUY {k.lots ?? 1} lot{(k.lots ?? 1) === 1 ? '' : 's'} at MARKET (market protection) on the CE / PE it picks</li>
+        <li>Stop on Kite at once: SL at the premium stop (fill − {r.prem_stop_pts ?? 40})</li>
+        <li>NIFTY stop, NIFTY target, {d?.time_exit_label || '3:10 PM'} time exit: the app cancels the stop and sells at MARKET</li>
+        <li>Product {k.product || 'MIS'} · tag bprange · only these orders are read</li>
+      </ul>
+      <div className="or-realc"><label>Type <b>REAL</b> to confirm: <input className="pe-in or-word" value={word} onChange={(e) => setWord(e.target.value)} aria-label="type REAL" /></label>
+        <button type="button" className="btn danger small" disabled={busy || word.trim() !== 'REAL'} onClick={go}>Turn on Real</button>
+        <button type="button" className="btn ghost small" onClick={onClose}>Cancel</button></div>
+    </div>
+  </div>;
+}
+
+// What happens when a Kite step fails (shown while Real is on)
+const FAILS = [['Entry refused', 'no trade · red line + Telegram with Kite\'s reason', ''], ['SL refused', '"No stop on Kite · app watching" · Telegram · app sells at the stop', 'down'],
+  ['Exit refused', 'SL re-placed · Telegram "exit by hand" · Exit now tries again', 'down'], ['Kite logged out', 'no new entries · open stop stays on Kite', '']];
+const Fails = () => <div className="rpanel pe-p"><div className="ph"><b>If something fails</b><span className="r">Real (Kite)</span></div>
+  {FAILS.map(([a, b, c]) => <div className="pe-r v" key={a}><span className="k">{a}</span><Two s={b} c={c} /></div>)}</div>;
+
 function Position({ p, busy, onExit }) {
   const b = p.bar || {};
+  const kt = p.kite;
   const tick = (v, col, h = 14) => (N(v) == null ? null : <i style={{ left: `${v}%`, background: col, height: h }} />);
   return <div className="rpanel pe-p">
-    <div className="ph pe-gh"><b>Open position · {p.mode === 'real' ? 'real' : 'paper'}</b><span className="r">entry {p.n} · {p.side} · entered {p.entered}</span></div>
+    <div className="ph pe-gh"><b>Open position · <ModeTag m={p.mode} /></b><span className="r">entry {p.n} · {p.side} · entered {p.entered}</span></div>
     <div className="gd-two">
       <div>
         <div className="pe-r v"><span className="k">Option</span><Two s={p.option} /></div>
@@ -202,9 +173,12 @@ function Position({ p, busy, onExit }) {
         <div className="pe-r v"><span className="k">Which stop is nearer</span><Two s={p.nearer} /></div>
       </div>
     </div>
+    {kt && <div className="pe-r v"><span className="k">Kite orders</span><span className="mono l2 or-orders">{(kt.orders || []).length ? kt.orders.map((o, i) => (
+      <span className="ln" key={i} title={o.note || ''}>{o.text} <b className={TONE[o.tone] || ''}>{o.status}</b></span>)) : <span className="ln">—</span>}</span></div>}
+    {kt && (kt.note || !kt.sl_ok) && <div className="rbanner bad">{kt.note || kt.sl}{kt.exiting ? ` · sell sent ${kt.exiting}` : ''}</div>}
     <div className="pe-bar" title={b.label}>{tick(b.stop, 'var(--bad)')}{tick(b.entry, 'var(--warn)')}{tick(b.now, 'var(--text)', 18)}{tick(b.target, 'var(--ok)')}</div>
     <div className="pe-r pe-note"><span className="k"><Two s={`bar: ${b.label || '—'} · time exit ${p.time_exit}`} /></span>
-      <button type="button" className="btn danger small" disabled={busy} onClick={onExit}>Exit now…</button></div>
+      <button type="button" className="btn danger small" disabled={busy} onClick={onExit}>{p.mode === 'real' ? 'Exit now… (Kite MARKET)' : 'Exit now…'}</button></div>
   </div>;
 }
 
@@ -305,7 +279,7 @@ function Book() {
           if (r.ai_why) out.push(<tr key={`${r.id}-why`}><td colSpan={14} className="pe-nt"><AiWhy why={r.ai_why} /></td></tr>);
           return out;
         }) : <tr><td colSpan={14} className="pe-nt">No entries or no-trade days in the last {days} days.</td></tr>}</tbody></table></div>
-      <div className="rnote">P&amp;L after charges (brokerage, STT, exchange, GST, stamp) · a no-trade day is its own row · paper fills at the ask in, the bid out</div>
+      <div className="rnote">P&amp;L after charges (brokerage, STT, exchange, GST, stamp) · a no-trade day is its own row · paper fills at the ask in, the bid out · real at Kite's average prices</div>
     </div>
   </>;
 }
@@ -314,6 +288,7 @@ export default function OptionsPage() {
   const [d, reload, loadErr] = useLiveOr('options', api.getOptions, 15000);
   const [err, setErr] = useState('');
   const [busy, setBusy] = useState(false);
+  const [asking, setAsking] = useState(false);
   const run = async (fn) => {
     setBusy(true);
     try {
@@ -325,12 +300,14 @@ export default function OptionsPage() {
   };
   const sw = d?.switches || {};
   const rg = d?.range || {};
-  const exitNow = () => { if (window.confirm('Exit now?\n\nSells the open option at the bid (paper).')) run(api.optionsExit); };
+  const realPos = d?.position?.mode === 'real';
+  const exitNow = () => { if (window.confirm(realPos ? 'Exit now on Kite?\n\nCancels the stop on Kite and sells the option at MARKET (real money).' : 'Exit now?\n\nSells the open option at the bid (paper).')) run(api.optionsExit); };
+  const k = d?.kite || {};
   return <div className="rd pe or">
     <AttentionStrip tab="options" />
     <div className="or-top"><h1 className="pe-h1">📦 NIFTY range breakout · buy CE / PE · {d?.rules?.candle_min || 3}-min <GuideLink id="guide-options" /></h1><NextChip /></div>
     <div className="pe-chips">
-      <span className="rchip"><ModeTag m={d?.mode} /> · real {sw.real ? 'on' : 'off'}</span>
+      <span className="rchip"><ModeTag m={d?.mode} />{sw.real ? ` · Kite ${k.login ? 'on' : 'logged out'} · ${k.lots ?? 1} lot${(k.lots ?? 1) === 1 ? '' : 's'}` : ' · real off'}</span>
       <span className="rchip">NIFTY <b className="mono">{f2(d?.nifty)}</b></span>
       <span className="rchip">range <b className="mono">{f0(rg.low)} – {f0(rg.high)}</b>{N(rg.width) != null ? ` · ${f0(rg.width)} pts` : ''}</span>
       <span className="rchip">entries today <b>{d?.entries ?? 0} of {d?.entries_max ?? 2}</b></span>
@@ -343,18 +320,20 @@ export default function OptionsPage() {
     <div className="pe-grid">
       <RangeCard d={d} busy={busy} run={run} />
       <Check d={d} />
-      <Switches d={d} busy={busy} run={run} />
+      <Switches d={d} busy={busy} run={run} onReal={() => setAsking(true)} />
+      {asking && <RealConfirm d={d} busy={busy} run={run} onClose={() => setAsking(false)} />}
     </div>
     {d?.position ? <Position p={d.position} busy={busy} onExit={exitNow} />
       : <div className="rpanel pe-p"><div className="ph pe-gh"><b>Open position</b><span className="r">none</span></div>
         <p className="muted small rempty">{d?.no_trade ? `No trade today · ${d.no_trade}.` : sw.enabled ? `Nothing open · a ${d?.rules?.candle_min || 3}-min close outside ${f0(rg.low)} – ${f0(rg.high)} buys the option (until ${d?.last_entry_label || '2:30 PM'}).`
           : 'Switched off · turn Enabled on to trade the range.'}</p></div>}
+    <div className="rpanel pe-p">
+      <div className="ph"><b>Day chart</b><span className="r">NIFTY {d?.rules?.candle_min || 3}-min · closed only · the option after the entry · IST</span></div>
+      <NrChart rev={d?.chart_rev || ''} />
+    </div>
+    {(sw.real || realPos) && <Fails />}
     <h2 className="or-h2">Configuration <span className="muted small">all on this tab · Save applies from the next entry</span></h2>
     <Rules d={d} busy={busy} run={run} />
-    <div className="rpanel pe-p">
-      <div className="ph"><b>Today · {d?.chart?.day_label || d?.day_label || ''}</b><span className="r">{d?.rules?.candle_min || 3}-minute NIFTY candles · closed only · IST</span></div>
-      <DayChart c={d?.chart} />
-    </div>
     <Book />
   </div>;
 }

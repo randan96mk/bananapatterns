@@ -873,6 +873,7 @@ def nrange_entry(t: dict) -> str:
         f"🧩 {_opt_head(t.get('mode') or 'paper', 'entry ' + str(t['n']), t.get('entry_t'))}",
         f"{escape(t.get('entry_t') or '')} close <b>{float(t['nifty_in']):,.2f}</b> {'above' if up else 'below'} the range {_rng(t.get('range'))} → "
         f"bought <b>{float(t['strike']):,.0f} {escape(t['side'])}</b> @ {float(t['entry_px']):.2f}"
+        + (" (Kite avg)" if t.get("mode") == "real" else "")
         + (f" · Δ {float(t['delta']):+.2f}" if t.get("delta") is not None else ""),
         f"{lots} lot{'s' if lots != 1 else ''} ({t['qty']}) · target NIFTY {_lvl(t['target_lvl'])} · stop NIFTY {_lvl(t['stop_lvl'])} · "
         f"premium stop {float(t['prem_stop']):.2f} · out by {ampm(t.get('time_exit') or '15:10')}"])
@@ -900,6 +901,8 @@ def nrange_alert(a: dict, config=None) -> Optional[str]:
             return nrange_entry(d["trade"])
         if k == "exit":
             return nrange_exit(d["trade"])
+        if k == "kite":                                  # Real: every Kite order / fill / refusal
+            return f"{'🔴' if d.get('bad') else '🟢'} {_opt_head('REAL', 'Kite')} · {escape(d.get('text') or '')}"
         if k == "no_trade":
             return f"◦ {_opt_head('paper', 'no trade today', _day_label(d.get('day')))} · {escape(d.get('reason') or '')}"
         if k == "auto_range":
@@ -918,7 +921,7 @@ def nrange_alert(a: dict, config=None) -> Optional[str]:
 def nrange_status(s: dict) -> str:
     """The `opt` command's reply: the range in use, today's state, the open position."""
     r, sw = s.get("range") or {}, s.get("switches") or {}
-    state = "🔴 kill switch ON" if sw.get("kill") else "OFF" if not sw.get("enabled") else "paper"
+    state = "🔴 kill switch ON" if sw.get("kill") else "OFF" if not sw.get("enabled") else "REAL (Kite)" if sw.get("real") else "paper"
     lines = [f"🧩 {_opt_head(state, s.get('day_label'))} · {escape(str(s.get('status') or 'waiting').replace('_', ' '))}",
              f"range <b>{_rng(r)}</b> · {escape(r.get('set_by') or 'auto')}" + (" · locked" if r.get("locked") else "")
              + f" · entries {s.get('entries', 0)} of {s.get('entries_max', 2)}"]

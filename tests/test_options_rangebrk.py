@@ -351,9 +351,9 @@ def test_the_old_options_book_is_gone_and_does_not_trade(prev):
     assert rb.due(at("10:00"), cfg(), set(), True, None) == ["options_tick"]
 
 
-def test_switches_and_real_locked(prev):
+def test_switches_and_real_needs_its_confirm(prev):
     c = cfg()
-    with pytest.raises(ValueError, match="not wired yet"):
+    with pytest.raises(ValueError, match="type REAL"):
         rb.set_switch(c, "real", True)
     assert rb.switches(c)["paper"] is True and rb.switches(c)["real"] is False
     w = World(path({"09:15": 25000, "09:40": 25100}))

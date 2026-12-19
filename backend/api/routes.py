@@ -6,7 +6,7 @@ import re
 import threading
 import uuid
 from dataclasses import asdict
-from datetime import datetime, timedelta
+from datetime import date, datetime, timedelta
 from html import escape
 from pathlib import Path
 from typing import Optional, Union
@@ -295,7 +295,7 @@ def put_config(section: str, values: dict):
     from dataclasses import asdict
     before = asdict(S().config.section(section))
     if section == "options" and _truthy(values.get("real")):
-        raise HTTPException(400, "not wired yet")         # 🧩 the range breakout's Real switch: no Kite order path yet, stays off
+        raise HTTPException(400, "turn Real on from the Options tab (type REAL to confirm)")   # 🧩 the range breakout's Real: its own confirm
     if section == "ai":                                    # 🤖 AI view: the locked switches and the bounds
         from backend.ai import view as ai_view
         try:
@@ -924,7 +924,7 @@ def health():
     return {"at": now_ist(), "checks": cs, "red": sum(not c["ok"] for c in cs), "amber": sum(c["warn"] and c["ok"] for c in cs)}
 
 
-# --- 🧩 NIFTY range breakout (paper; Real not wired yet) -------------------------------------------------------------
+# --- 🧩 NIFTY range breakout (paper by default; Real = Kite orders tagged bprange) -------------------------------------
 
 class OptionsRange(BaseModel):
     high: Optional[float] = None
@@ -934,6 +934,7 @@ class OptionsRange(BaseModel):
 class OptionsSwitch(BaseModel):
     name: str
     on: bool
+    confirm: Optional[str] = None              # Real on: the typed word "REAL"
 
 
 class OptionsRules(BaseModel):
@@ -950,7 +951,20 @@ def _rb():
 def options_summary():
     """🧩 The NIFTY range breakout tab: chips, today's range card, today's check, switches, the open position, the rules,
     the day chart (stream topic "options"). Read-only: no Kite call."""
-    return _rb().state(S().config)
+    st = S()
+    return _rb().state(st.config, client=st.client)
+
+
+@router.get("/options/chart")
+def options_chart(day: Optional[str] = None):
+    """The two-panel day chart: NIFTY candles + range + each entry's levels, and the option premium after the entry
+    (bought, premium SL, ≈ premium at the NIFTY target / stop). `day` YYYY-MM-DD (default today / the last session)."""
+    if day:
+        try:
+            date.fromisoformat(day)
+        except ValueError:
+            raise HTTPException(400, "day must be YYYY-MM-DD")
+    return _rb().chart_data(S().config, day)
 
 
 @router.post("/options/range")
@@ -988,15 +1002,16 @@ def options_skip(on: bool = True):
 
 @router.put("/options/switch")
 def options_switch(req: OptionsSwitch):
-    """enabled / paper / telegram / kill (on closes an open position); real=true is refused (400 "not wired yet")."""
+    """enabled / paper / real / telegram / kill (on closes an open position). Real on needs confirm "REAL" and a Kite
+    login (400 with the reason otherwise)."""
     rb, st = _rb(), S()
     try:
-        rb.set_switch(st.config, req.name, req.on, st.client)
+        rb.set_switch(st.config, req.name, req.on, st.client, confirm=req.confirm)
     except ValueError as exc:
         raise HTTPException(400, str(exc))
     if req.name == "kill" and req.on:
         rb.send_soon(st.config)                        # the exit line of a position the kill switch closed
-    return rb.state(st.config)
+    return rb.state(st.config, client=st.client)
 
 
 @router.put("/options/rules")
@@ -1012,14 +1027,14 @@ def options_rules(req: OptionsRules):
 
 @router.post("/options/exit")
 def options_exit():
-    """Exit now (the page confirms first): the open position closes at the bid."""
+    """Exit now (the page confirms first): paper closes at the bid; real cancels the Kite SL and sells at MARKET."""
     rb, st = _rb(), S()
     try:
         rb.exit_now(st.config, st.client)
     except ValueError as exc:
         raise HTTPException(400, str(exc))
     rb.send_soon(st.config)
-    return rb.state(st.config)
+    return rb.state(st.config, client=st.client)
 
 
 @router.get("/options/trades")

@@ -434,6 +434,12 @@ def check_options_times(sec: "OptionsConfig") -> None:
         raise ValueError("days must be five switches, Mon-Fri")
     if not 0.5 <= float(sec.sanity_pct) <= 10:
         raise ValueError("sanity_pct must be between 0.5 and 10")
+    if int(sec.kite_lots_max) < 1:
+        raise ValueError("max lots on Kite must be at least 1")
+    if float(sec.day_loss_cap) < 0:
+        raise ValueError("the day loss cap must be 0 (off) or more")
+    if str(sec.kite_product) not in ("MIS", "NRML"):
+        raise ValueError("kite_product must be MIS or NRML")
 
 
 @dataclass
@@ -441,7 +447,8 @@ class OptionsConfig:
     """🧩 NIFTY range breakout (backend/options/rangebrk.py): yesterday's NIFTY high / low (saved at range_at) is today's
     range; a closed candle_min NIFTY candle above it buys the CE, below it the PE (delta closest to `delta`, nearest
     weekly expiry), out at target_pts / stop_pts NIFTY points, prem_stop_pts premium points or time_exit. A second entry
-    only after a stop and a close back inside the range. Paper only: the Real switch is not wired yet (400)."""
+    only after a stop and a close back inside the range. Paper by default; Real (Kite, backend/options/rangebrk_kite.py)
+    needs confirm "REAL" and a Kite login, and then places the entries itself (tag bprange)."""
     range_at: str = "15:20"                # the day's NIFTY high / low saved as the next trading day's range (auto)
     alert_at: str = "09:15"                # the morning Telegram range alert (Keep / Edit high / Edit low / Skip today)
     watch_from: str = "09:25"              # closed candles are checked from here ...
@@ -459,7 +466,10 @@ class OptionsConfig:
     sanity_pct: float = 3.0                # a range edit: low < high, each within this % of the current NIFTY
     enabled: bool = True                   # off: no new entries (an open position keeps its exits)
     paper: bool = True                     # paper fills (ask in, bid out) — the default
-    real: bool = False                     # Kite orders: not wired yet, stays off (the API answers 400)
+    real: bool = False                     # Kite orders (tag bprange): on only with confirm "REAL" and a Kite login
+    kite_lots_max: int = 1                 # Real: lots per entry at most (entry lots = min(lots, this))
+    day_loss_cap: float = 3000.0           # Real: realised real net today at or under −this → no new entries (0 = off)
+    kite_product: str = "MIS"              # Real: the Kite product (MIS: intraday; nothing is held overnight)
     telegram: bool = True                  # the 9:15 range alert, entries, exits, no-trade days
     kill: bool = False                     # closes an open position at once; no new entries while on
 

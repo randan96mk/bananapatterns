@@ -116,7 +116,8 @@ export const getOptions = () => req('GET', '/api/options');
 export const optionsRange = (body) => req('POST', '/api/options/range', body);          // {high} · {low} · {high, low}
 export const optionsRangeReset = () => req('POST', '/api/options/range/reset');
 export const optionsSkip = (on) => req('POST', `/api/options/skip?on=${on}`);
-export const optionsSwitch = (name, on) => req('PUT', '/api/options/switch', { name, on });
+export const optionsSwitch = (name, on, confirm) => req('PUT', '/api/options/switch', confirm ? { name, on, confirm } : { name, on });   // Real on: confirm 'REAL'
+export const optionsChart = (day) => req('GET', `/api/options/chart${day ? `?day=${encodeURIComponent(day)}` : ''}`);
 export const optionsRules = (body) => req('PUT', '/api/options/rules', body);            // {values} or {reset: true}
 export const optionsExit = () => req('POST', '/api/options/exit');
 export const optionsTrades = (mode = 'all', days = 30) => req('GET', `/api/options/trades?mode=${encodeURIComponent(mode)}&days=${encodeURIComponent(days)}`);
