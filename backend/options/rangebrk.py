@@ -1,5 +1,5 @@
-"""🧩 NIFTY range breakout · buy CE / PE (Strategies → 🧩 Options; the guide block `guide-options`). Paper only: the Real
-switch is not wired yet (no Kite order path), it stays off.
+"""🧩 NIFTY range breakout · buy CE / PE (Strategies → 🧩 Options; the guide block `guide-options`). Paper by default; Real
+(Kite) places the entries itself once switched on with confirm "REAL" (the orders: rangebrk_kite.py, tag "bprange").
 
   range      at `range_at` (3:20 PM) the day's NIFTY high / low is saved as the NEXT trading day's range (auto). The owner
              can change the high and / or the low next morning, on the website or in Telegram; whatever is saved last is
@@ -14,12 +14,15 @@ switch is not wired yet (no Kite order path), it stays off.
              (chain.py / greeks.py). Paper fill at the ask.
   exits      first one hit wins, on live quotes every scheduler pass (~30 s): target NIFTY +`target_pts` from the entry
              candle's close · stop NIFTY −`stop_pts` · premium stop: the option `prem_stop_pts` under the price paid ·
-             `time_exit` · the kill switch · Exit now. Paper exit at the bid.
+             `time_exit` · the kill switch · Exit now. Paper exit at the bid. Real: an SL SELL rests on Kite at the premium
+             stop from the fill; the other exits cancel it and sell at MARKET (rangebrk_kite.py).
   entry 2    only after entry 1 was STOPPED (either stop) and NIFTY has closed back inside the range; then the next close
              outside it, either side. Done for the day after `entries_day` entries, a target, `last_entry` or the time exit.
 
 The levels of an entry are fixed at the entry (a rule saved later applies from the next entry). Nothing reads broker
-positions: Kite is used for quotes, 1-minute candles and the NFO dump only. Tables: nrange_days, nrange_trades."""
+positions or holdings: Kite is used for quotes, 1-minute candles, the NFO dump and (Real) the app's own tagged orders.
+Each open trade keeps a compact premium series (one point a minute) for the day chart (chart_data). Tables: nrange_days,
+nrange_trades, nrange_orders."""
 
 import csv
 import io
@@ -42,11 +45,11 @@ logger = setup_logger("options")
 _lock = threading.RLock()
 
 TAG = "paper"
-NOT_WIRED = "not wired yet"
+REAL_WORD = "REAL"                # the confirm typed to turn Real (Kite) on
 DAYS = ("Mon", "Tue", "Wed", "Thu", "Fri")
 SWITCHES = ("enabled", "paper", "real", "telegram", "kill")
 RULE_KEYS = ("range_at", "alert_at", "watch_from", "candle_min", "last_entry", "delta", "expiry", "lots", "entries_day", "stop_pts",
-             "prem_stop_pts", "target_pts", "time_exit", "days", "sanity_pct")
+             "prem_stop_pts", "target_pts", "time_exit", "days", "sanity_pct", "kite_lots_max", "day_loss_cap")
 TICK_START, TICK_END = time(9, 0), time(15, 40)
 WHY = {"target": "target", "stop": "stop (NIFTY)", "prem_stop": "stop (premium)", "time": "time exit", "kill": "kill switch",
        "exit_now": "exit now"}
@@ -135,6 +138,11 @@ def charges(premium: float, sell: bool) -> float:
     return round(brokerage + stt + exch + sebi + gst + stamp, 2)
 
 
+def _kx():
+    from backend.options import rangebrk_kite as kx
+    return kx
+
+
 def _has_token(client) -> bool:
     return client is not None and bool(getattr(client, "has_token", False))
 
@@ -169,6 +177,11 @@ def trades(where: str = "1", args: tuple = (), order: str = "id") -> list[dict]:
     with get_db() as conn:
         return [{**json.loads(r["payload"]), "id": r["id"], "day": r["day"], "n": r["n"], "mode": r["mode"], "state": r["state"]}
                 for r in conn.execute(f"SELECT id, day, n, mode, state, payload FROM nrange_trades WHERE {where} ORDER BY {order}", args)]
+
+
+def trade_by_id(tid: int) -> Optional[dict]:
+    ts = trades("id = ?", (tid,))
+    return ts[0] if ts else None
 
 
 def open_trade() -> Optional[dict]:
@@ -212,8 +225,8 @@ def rules(config: AppConfig) -> dict:
 
 def switches(config: AppConfig) -> dict:
     c = config.options
-    return {"enabled": bool(c.enabled), "paper": bool(c.paper), "real": False, "telegram": bool(c.telegram), "kill": bool(c.kill),
-            "real_note": NOT_WIRED}
+    return {"enabled": bool(c.enabled), "paper": bool(c.paper), "real": bool(c.real), "telegram": bool(c.telegram), "kill": bool(c.kill),
+            "kite_lots_max": int(c.kite_lots_max), "day_loss_cap": float(c.day_loss_cap), "kite_product": c.kite_product}
 
 
 def save_rules(config: AppConfig, values: Optional[dict] = None, reset: bool = False) -> dict:
@@ -232,22 +245,34 @@ def save_rules(config: AppConfig, values: Optional[dict] = None, reset: bool = F
     return rules(config)
 
 
-def set_switch(config: AppConfig, name: str, on: bool, client=None, now: Optional[datetime] = None) -> dict:
-    """enabled / paper / telegram / kill (on: an open position closes at once); real is refused (not wired yet)."""
+def set_switch(config: AppConfig, name: str, on: bool, client=None, now: Optional[datetime] = None, confirm: Optional[str] = None) -> dict:
+    """enabled / paper / real / telegram / kill (on: an open position closes at once, a waiting Kite entry is cancelled).
+    Real on needs confirm "REAL" and a Kite login; Real off: no new Kite entries, an open real position keeps its stop."""
     from backend.config import save_config
     if name not in SWITCHES:
         raise ValueError(f"unknown switch {name}")
-    if name == "real":
-        if on:
-            raise ValueError(f"Real (Kite) is {NOT_WIRED}: paper only for now")
-        return switches(config)
+    now = now or datetime.now(IST)
+    if name == "real" and on:
+        if str(confirm or "").strip() != REAL_WORD:
+            raise ValueError(f'type {REAL_WORD} to turn on Real (Kite): real orders with real money')
+        if not _has_token(client):
+            raise ValueError("Kite is not logged in: log in first, then turn Real on")
     setattr(config.options, name, bool(on))
     save_config(config)
+    if name == "real":
+        with _lock:
+            d = ensure_day(now.date().isoformat(), now)
+            _log(d, now, f"Real (Kite) switched {'ON · new entries go to Kite' if on else 'off · no new Kite entries'}")
+            _save_day(d)
     if name == "kill" and on:
         with _lock:
+            d = ensure_day(now.date().isoformat(), now)
+            if d.get("pending_entry"):
+                _kx().cancel_pending(config, client, d, now)
+                _save_day(d)
             t = open_trade()
             if t:
-                _close(config, client, t, now or datetime.now(IST), "kill")
+                _close(config, client, t, now, "kill")
     return switches(config)
 
 
@@ -514,7 +539,7 @@ def _option_view(r: Optional[dict]) -> Optional[dict]:
 # --- the minute ------------------------------------------------------------------------------------------------------------------
 
 def active(config: AppConfig) -> bool:
-    return bool(config.options.enabled or open_trade())
+    return bool(config.options.enabled or open_trade() or _kx().live_rows())
 
 
 def due(now: datetime, config: AppConfig, done: set, trading: bool, last_tick: Optional[datetime]) -> list[str]:
@@ -545,6 +570,11 @@ def tick(config: AppConfig, client, now: Optional[datetime] = None) -> dict:
                 d["contracts"] = True
             except Exception as exc:
                 logger.warning("Options contracts refresh failed: %s", exc)
+        if _has_token(client) and _kx().live_rows():
+            try:
+                _kx().sync(config, client, now, d)         # the Kite order book, once a pass (our own ids only)
+            except Exception:
+                logger.exception("Options Kite sync failed")
         tr = open_trade()
         if tr and c.kill:
             _close(config, client, tr, now, "kill", d)
@@ -634,7 +664,7 @@ def _candles(config: AppConfig, client, d: dict, now: datetime) -> list[str]:
 
 def _on_close(config: AppConfig, client, d: dict, k: dict, w: str, fresh: bool, now: datetime) -> Optional[str]:
     c = config.options
-    if d.get("done") or open_trade():
+    if d.get("done") or open_trade() or d.get("pending_entry"):
         return None
     n = int(d.get("entries") or 0)
     if n >= int(c.entries_day):
@@ -654,7 +684,7 @@ def _on_close(config: AppConfig, client, d: dict, k: dict, w: str, fresh: bool, 
     side = "CE" if w == "above" else "PE"
     if k["e"] > c.last_entry.zfill(5):
         return None
-    gate = _gate(config, d, now)
+    gate = _gate(config, d, now, client)
     if gate:
         _log(d, now, f"{k['e']} close {num(k['c'], 2)} {w} the range · no entry: {gate}")
         return None
@@ -664,18 +694,20 @@ def _on_close(config: AppConfig, client, d: dict, k: dict, w: str, fresh: bool, 
     return _enter(config, client, d, side, k, now)
 
 
-def _gate(config: AppConfig, d: dict, now: datetime) -> Optional[str]:
+def _gate(config: AppConfig, d: dict, now: datetime, client=None) -> Optional[str]:
     c = config.options
     if c.kill:
         return "kill switch on"
     if not c.enabled:
         return "switched off"
-    if not c.paper:
-        return "paper off (Real is not wired yet)"
+    if not c.paper and not c.real:
+        return "paper and real both off"
     if not day_on(config, now.date()):
         return f"{DAYS[now.weekday()]} switched off"
     if d.get("skip"):
         return "skip today"
+    if c.real:
+        return _kx().gate(config, client, now)
     return None
 
 
@@ -711,17 +743,26 @@ def _enter(config: AppConfig, client, d: dict, side: str, k: dict, now: datetime
          "target_lvl": round(k["c"] + sgn * float(c.target_pts), 2), "stop_lvl": round(k["c"] - sgn * float(c.stop_pts), 2),
          "prem_stop": round(float(fill) - float(c.prem_stop_pts), 2), "target_pts": float(c.target_pts), "stop_pts": float(c.stop_pts),
          "prem_stop_pts": float(c.prem_stop_pts), "time_exit": c.time_exit, "last_spot": res.get("spot") or k["c"], "last_px": row.get("bid") or fill,
-         "charges_in": charges(float(fill) * qty, False), "best": None}
+         "charges_in": charges(float(fill) * qty, False), "best": None,
+         "series": [[k["e"], round(float(fill), 2), round(float(k["c"]), 2)]]}
+    if c.real:                                             # Real: the MARKET BUY goes to Kite, booked at its fill
+        return _kx().enter(config, client, d, t, now)
     t["id"] = _insert_trade(t)
+    _entered(d, t, now)
+    return f"entry:{side}"
+
+
+def _entered(d: dict, t: dict, now: datetime) -> None:
+    """The day's side of an entry (paper at once, real at the Kite fill): the count, the lock, the log, the alert."""
+    n, side = int(t["n"]), t["side"]
     d["entries"] = n
     d["back_inside"] = None if n == 1 else d.get("back_inside")
     if not d.get("locked"):
-        d["locked"], d["locked_t"] = True, ampm(k["e"])
+        d["locked"], d["locked_t"] = True, t["entry_t"]
     d["preview"] = None
-    _log(d, now, f"entry {n} · {ampm(k['e'])} close {num(k['c'], 2)} {'above' if side == 'CE' else 'below'} the range → bought "
-                 f"{num(row['strike'])} {side} @ {fill:.2f} (Δ {row.get('delta')})")
+    _log(d, now, f"entry {n} · {t['entry_t']} close {num(t['nifty_in'], 2)} {'above' if side == 'CE' else 'below'} the range → bought "
+                 f"{num(t['strike'])} {side} @ {t['entry_px']:.2f} (Δ {t.get('delta')})" + (" · REAL (Kite avg)" if t["mode"] == "real" else ""))
     _alert(d, f"entry|{n}", "entry", {"trade": t})
-    return f"entry:{side}"
 
 
 def _watch(config: AppConfig, client, t: dict, now: datetime, d: Optional[dict] = None) -> Optional[str]:
@@ -744,11 +785,16 @@ def _watch(config: AppConfig, client, t: dict, now: datetime, d: Optional[dict] 
             d["last_spot"] = spot
     if px:
         t["last_px"] = px
+        _sample(t, now, px, spot)
+    real = t.get("mode") == "real"
+    if real and (t.get("exiting") or t.get("hand")):       # a sell waiting on Kite, or the owner exits by hand
+        _update_trade(t)
+        return None
     sgn = 1 if t["side"] == "CE" else -1
     if spot:
         if (spot - t["stop_lvl"]) * sgn <= 0:
             return "stop"
-    if px and px <= t["prem_stop"]:
+    if px and px <= t["prem_stop"] and not (real and t.get("sl_mode") == "kite"):     # Real: the SL on Kite does it
         return "prem_stop"
     if spot and (spot - t["target_lvl"]) * sgn >= 0:
         return "target"
@@ -759,12 +805,34 @@ def _watch(config: AppConfig, client, t: dict, now: datetime, d: Optional[dict] 
     return None
 
 
-def _close(config: AppConfig, client, t: dict, now: datetime, why: str, d: Optional[dict] = None) -> dict:
-    """Close the open trade at the bid (paper; the last price seen when there is no quote) and book it on its day."""
+def _sample(t: dict, now: datetime, px: float, spot: Optional[float]) -> None:
+    """The premium series for the day chart: one point a minute [HH:MM, premium, NIFTY] (the minute's last price)."""
+    s = t.setdefault("series", [])
+    m = now.strftime("%H:%M")
+    pt = [m, round(float(px), 2), round(float(spot), 2) if spot else None]
+    if s and s[-1][0] == m:
+        s[-1] = pt
+    else:
+        s.append(pt)
+    del s[:-400]
+
+
+def _close(config: AppConfig, client, t: dict, now: datetime, why: str, d: Optional[dict] = None, force: bool = False) -> dict:
+    """Close the open trade: paper at the bid (the last price seen when there is no quote), booked at once; real through
+    Kite (cancel the SL, MARKET sell), booked at the fill."""
+    if t.get("mode") == "real":
+        return _kx().exit_position(config, client, t, now, why, d, force=force)
     if why in ("kill", "exit_now") and _has_token(client):
         _watch(config, client, t, now)                     # a fresh price for the exit
     px = _f(t.get("last_px")) or t["entry_px"]
+    return _book(config, t, px, now, why, d)
+
+
+def _book(config: AppConfig, t: dict, px: float, now: datetime, why: str, d: Optional[dict] = None) -> dict:
+    """Book the exit at `px` on its day (net after charges); the day ends unless it was a stop with entries left."""
     qty = int(t["qty"])
+    t["last_px"] = px
+    _sample(t, now, px, _f(t.get("last_spot")))
     gross = round((px - t["entry_px"]) * qty, 2)
     cost = round(float(t.get("charges_in") or 0) + charges(px * qty, True), 2)
     t.update(state="closed", exit_at=now.isoformat(timespec="seconds"), exit_t=ampm(now), exit_px=round(px, 2), nifty_out=t.get("last_spot"),
@@ -776,7 +844,8 @@ def _close(config: AppConfig, client, t: dict, now: datetime, why: str, d: Optio
         d["exit_hm"] = now.strftime("%H:%M")
         d["back_inside"] = None
         c = config.options
-        _log(d, now, f"entry {t['n']} closed · {WHY[why]} · {t['side']} @ {px:.2f} · {'+' if t['net'] >= 0 else '−'}₹{abs(t['net']):,.0f}")
+        _log(d, now, f"entry {t['n']} closed · {WHY[why]} · {t['side']} @ {px:.2f} · {'+' if t['net'] >= 0 else '−'}₹{abs(t['net']):,.0f}"
+                     + (" · REAL" if t.get("mode") == "real" else ""))
         _alert(d, f"exit|{t['n']}", "exit", {"trade": t})
         if why not in STOPS:
             _finish(config, d, now, WHY[why])
@@ -843,13 +912,16 @@ def _auto_range(config: AppConfig, client, d: dict, now: datetime) -> bool:
 
 
 def exit_now(config: AppConfig, client=None, now: Optional[datetime] = None) -> dict:
-    """Exit now (the page confirms first): closes the open position at the bid."""
+    """Exit now (the page confirms first): paper closes at the bid; real cancels the SL and sells at MARKET (also after
+    a refused exit: it tries again)."""
     now = now or datetime.now(IST)
     with _lock:
         t = open_trade()
         if not t:
             raise ValueError("no open position")
-        return _close(config, client, t, now, "exit_now")
+        if t.get("mode") == "real" and t.get("exiting"):
+            raise ValueError("the sell is already on Kite · waiting for its fill")
+        return _close(config, client, t, now, "exit_now", force=True)
 
 
 # --- Telegram -------------------------------------------------------------------------------------------------------------------
@@ -1022,6 +1094,15 @@ def check_rows(config: AppConfig, d: dict, now: datetime) -> list[dict]:
         opt = f"delta ≈ {float(c.delta):.2f} · {'nearest' if c.expiry == 'near' else 'next'} weekly · at the entry"
     rows.append({"key": "opt", "label": "Option it would buy", "value": opt, "tone": ""})
     rows.append({"key": "until", "label": "New entries until", "value": ampm(c.last_entry), "tone": ""})
+    if c.real:
+        kx = _kx()
+        used, cap = kx.realised_today(d["day"]), float(c.day_loss_cap or 0)
+        hit = cap > 0 and used <= -cap
+        rows.append({"key": "kite", "label": "Real (Kite)", "value": f"{kx.lots_for(config)} lot{'s' if kx.lots_for(config) != 1 else ''} · {c.kite_product} · "
+                     f"real net today {'+' if used >= 0 else '−'}₹{abs(used):,.0f}" + (f" of the ₹{cap:,.0f} cap" if cap > 0 else " · no cap")
+                     + (" · cap reached: no new entries" if hit else "")
+                     + (f" · entry sent {d['pending_entry']['t']}, waiting for the fill" if d.get("pending_entry") else ""),
+                     "tone": "bad" if hit else "warn"})
     return rows
 
 
@@ -1044,14 +1125,18 @@ def position_view(config: AppConfig, t: dict, now: datetime) -> dict:
     pts = [v for v in (t["stop_lvl"], t["nifty_in"], spot, t["target_lvl"]) if v is not None]
     lo_, hi_ = min(pts), max(pts)
     pos = lambda v: None if v is None or hi_ == lo_ else round((v - lo_) / (hi_ - lo_) * 100, 1)
-    return {"id": t["id"], "n": t["n"], "mode": t["mode"], "side": t["side"], "entered": t["entry_t"],
+    real = t.get("mode") == "real"
+    kite = _kx().position_kite(t) if real else None
+    return {"id": t["id"], "n": t["n"], "mode": t["mode"], "side": t["side"], "entered": t["entry_t"], "kite": kite,
             "option": f"NIFTY {exp.day} {exp:%b} {num(t['strike'])} {t['side']} · {t['lots']} lot{'s' if t['lots'] != 1 else ''} ({t['qty']}) · "
-                      f"bought {t['entry_px']:.2f}" + (f" · Δ {t['delta']:+.2f}" if t.get("delta") is not None else ""),
+                      + (f"filled {t['entry_px']:.2f} (Kite avg)" if real else f"bought {t['entry_px']:.2f}")
+                      + (f" · Δ {t['delta']:+.2f}" if t.get("delta") is not None else ""),
             "now": f"NIFTY {num(spot, 2)} · {t['side']} {px:.2f}" if spot and px else "—", "pnl": pnl,
             "target": f"{num(t['target_lvl'])} · {'+' if sgn > 0 else '−'}{t['target_pts']:g} pts from {num(t['nifty_in'])}"
                       + (f" · {to_target:g} pts away" if to_target is not None else ""),
             "stop": f"{num(t['stop_lvl'])} · {'−' if sgn > 0 else '+'}{t['stop_pts']:g} pts" + (f" · {to_stop:g} pts away" if to_stop is not None else ""),
-            "prem_stop": f"{t['prem_stop']:.2f} · −{t['prem_stop_pts']:g} pts" + (f" · {to_prem:g} pts away" if to_prem is not None else ""),
+            "prem_stop": (f"{kite['sl']} · " if kite else "") + f"{t['prem_stop']:.2f} · −{t['prem_stop_pts']:g} pts"
+                         + (f" · {to_prem:g} pts away" if to_prem is not None else ""),
             "nearer": nearer or "—",
             "bar": {"stop": pos(t["stop_lvl"]), "entry": pos(t["nifty_in"]), "now": pos(spot), "target": pos(t["target_lvl"]),
                     "label": f"stop {num(t['stop_lvl'])} · entry {num(t['nifty_in'])} · now {num(spot)} · target {num(t['target_lvl'])}"},
@@ -1075,9 +1160,53 @@ def chart_view(d: dict, ts: list[dict]) -> dict:
             "back_inside": d.get("back_inside")}
 
 
-def state(config: AppConfig, now: Optional[datetime] = None) -> dict:
+def chart_data(config: AppConfig, day: Optional[str] = None, now: Optional[datetime] = None) -> dict:
+    """GET /api/options/chart: the two-panel day chart. Top: the NIFTY candles, the range, each entry's level lines.
+    Bottom: the option premium after each entry (the stored one-a-minute series) with the bought price, the premium
+    stop ("on Kite" when a real SL rests there) and ≈ the premium at the NIFTY target / stop (entry ± pts × |Δ|).
+    The time axis runs 9:15 → the time exit (or now). Read-only."""
+    now = now or datetime.now(IST)
+    if not day:
+        day = now.date().isoformat() if _trading(now.date()) else prev_trading(now.date()).isoformat()
+    d = day_row(day) or new_day(day)
+    c = config.options
+    r = d.get("range") or {}
+    out = []
+    for t in trades("day = ?", (day,)):
+        dl = abs(_f(t.get("delta")) or 0.5)
+        real = t.get("mode") == "real"
+        sl_kite = real and t["state"] == "open" and t.get("sl_mode") == "kite"
+        out.append({"id": t["id"], "n": t["n"], "mode": t["mode"], "side": t["side"], "state": t["state"], "signal_e": t.get("signal_e"),
+                    "entry_t": t["entry_t"], "nifty_in": t["nifty_in"], "stop_lvl": t["stop_lvl"], "target_lvl": t["target_lvl"],
+                    "stop_pts": t["stop_pts"], "target_pts": t["target_pts"], "entry_px": t["entry_px"], "prem_stop": t["prem_stop"],
+                    "delta": t.get("delta"), "strike": t["strike"], "option": f"{num(t['strike'])} {t['side']}",
+                    "prem_at_target": round(t["entry_px"] + float(t["target_pts"]) * dl, 2),
+                    "prem_at_stop": round(t["entry_px"] - float(t["stop_pts"]) * dl, 2),
+                    "sl_on_kite": sl_kite, "last_px": t.get("last_px"), "last_spot": t.get("last_spot"),
+                    "pnl": round(((t.get("exit_px") or t.get("last_px") or t["entry_px"]) - t["entry_px"]) * t["qty"], 2),
+                    "exit_e": (t.get("exit_at") or "")[11:16] or None, "exit_t": t.get("exit_t"), "exit_px": t.get("exit_px"),
+                    "nifty_out": t.get("nifty_out"), "why": WHY.get(t.get("why")) if t.get("why") else None, "net": t.get("net"),
+                    "series": [[p[0], p[1], p[2] if len(p) > 2 else None] for p in t.get("series") or []]})
+    live = day == now.date().isoformat() and _trading(now.date()) and now.time() < hm(c.time_exit)
+    end = now.strftime("%H:%M") if live and now.time() >= time(9, 15) else c.time_exit
+    op = next((x for x in out if x["state"] == "open"), None)
+    spot = (op or {}).get("last_spot") or d.get("last_spot")
+    return {"day": day, "day_label": day_label(day), "candle_min": int(c.candle_min), "start": "09:15", "end": max(end, "09:30"),
+            "time_exit": c.time_exit, "live": live,
+            "candles": [{"t": k["t"], "e": k["e"], "o": k["o"], "h": k["h"], "l": k["l"], "c": k["c"]} for k in d.get("candles") or []],
+            "range": {"high": r.get("high"), "low": r.get("low")} if r.get("high") else None,
+            "trades": out, "now": {"e": now.strftime("%H:%M"), "spot": spot} if live else None,
+            "back_inside": d.get("back_inside")}
+
+
+def chart_rev(d: dict, ts: list[dict]) -> str:
+    """Changes when the chart has something new (a candle closed, a premium point, a trade opened or closed)."""
+    return f"{d['day']}|{len(d.get('candles') or [])}|" + ",".join(f"{t['id']}:{t['state']}:{len(t.get('series') or [])}" for t in ts)
+
+
+def state(config: AppConfig, now: Optional[datetime] = None, client=None) -> dict:
     """GET /api/options (stream topic "options"): the chips, today's range card, today's check, the switches, the open
-    position, the rules, the day chart. Read-only (no Kite call)."""
+    position, the rules, the day chart. Read-only (no Kite call: `client` only says whether Kite is logged in)."""
     now = now or datetime.now(IST)
     today = now.date()
     trading = _trading(today)
@@ -1090,7 +1219,11 @@ def state(config: AppConfig, now: Optional[datetime] = None) -> dict:
     sw = switches(config)
     c = config.options
     return {"at": now.isoformat(timespec="seconds"), "day": d["day"], "day_label": day_label(d["day"]), "trading_day": trading,
-            "day_on": day_on(config, date.fromisoformat(d["day"])), "mode": "paper", "switches": sw, "rules": rules(config), "days": list(DAYS),
+            "day_on": day_on(config, date.fromisoformat(d["day"])), "mode": "real" if c.real else "paper", "switches": sw, "rules": rules(config),
+            "days": list(DAYS), "chart_rev": chart_rev(d, ts),
+            "kite": {"login": _has_token(client), "lots": _kx().lots_for(config), "lots_max": int(c.kite_lots_max),
+                     "day_loss_cap": float(c.day_loss_cap), "loss_today": _kx().realised_today(d["day"]), "product": c.kite_product,
+                     "pending": (d.get("pending_entry") or {}).get("t")},
             "nifty": d.get("last_spot") or (t or {}).get("last_spot"), "range": range_view(config, d),
             "edit": range_view(config, edit), "edit_is_next": edit["day"] != d["day"], "status": status(config, d, t, now),
             "entries": int(d.get("entries") or 0), "entries_max": int(c.entries_day), "check": check_rows(config, d, now),
@@ -1101,7 +1234,10 @@ def state(config: AppConfig, now: Optional[datetime] = None) -> dict:
 
 def guide(config: AppConfig) -> dict:
     """The strategy guide's live values (GET /api/strategies/guide → options)."""
-    return {"rules": rules(config), "switches": switches(config), "days": list(DAYS)}
+    c = config.options
+    return {"rules": rules(config), "switches": switches(config), "days": list(DAYS),
+            "kite": {"tag": "bprange", "product": c.kite_product, "lots_max": int(c.kite_lots_max), "day_loss_cap": float(c.day_loss_cap),
+                     "market_protection": float(config.tips.kite_market_protection), "sl_buffer_pct": float(config.tips.kite_sl_buffer_pct)}}
 
 
 # --- the book (one row per entry; no-trade days) ------------------------------------------------------------------------------
