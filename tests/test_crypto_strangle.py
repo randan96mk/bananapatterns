@@ -72,6 +72,7 @@ class Delta:
         self.calls, self.fail, self.orders, self.n = [], set(fail), {}, 100
         self.sell_px, self.buy_px = sell_px, buy_px
         self.open_list, self.pos = [], {}
+        self.bracket, self.hide_stops = False, False                  # resting stops are listed like Delta does (hide_stops: lost)
 
     @staticmethod
     def ok(res):
@@ -91,17 +92,27 @@ class Delta:
                 if k in self.fail:
                     return self.err(f"{k}_rejected")
                 self.n += 1
-                self.orders[self.n] = {"id": self.n, "state": "open", "size": b["size"], "unfilled_size": b["size"]}
+                self.orders[self.n] = {"id": self.n, "state": "open", "size": b["size"], "unfilled_size": b["size"],
+                                       "sot": b["stop_order_type"], "side": b["side"]}
                 return self.ok({"id": self.n})
             if "bracket_stop_loss_price" in b and "bracket_entry" in self.fail:
                 return self.err("bracket_order_not_supported")
+            if "bracket_stop_loss_price" in b:
+                self.bracket = True
             self.n += 1
             px = (self.sell_px if b["side"] == "sell" else self.buy_px) or float(b.get("limit_price") or 1)
             return self.ok({"id": self.n, "size": b["size"], "unfilled_size": 0, "average_fill_price": str(px), "paid_commission": "0.5"})
         if method == "POST" and path == "/v2/orders/bracket":
-            return self.err("bracket_rejected") if "attach" in self.fail else self.ok({"id": 555})
+            if "attach" in self.fail:
+                return self.err("bracket_rejected")
+            self.bracket = True
+            return self.ok({"id": 555})
         if method == "GET" and path == "/v2/orders":
-            return self.ok(self.open_list)
+            if self.open_list or self.hide_stops:
+                return self.ok(self.open_list)
+            live = [{"id": o["id"], "stop_order_type": o["sot"], "side": o["side"]} for o in self.orders.values()
+                    if o.get("sot") and o["state"] == "open"]
+            return self.ok(live + ([{"stop_order_type": "stop_loss_order"}] if self.bracket else []))
         if method == "GET" and path.startswith("/v2/orders/"):
             return self.ok(self.orders.get(int(path.rsplit("/", 1)[1]), {"state": "open"}))
         if method == "PUT":
@@ -689,3 +700,32 @@ def test_pebuy_paper_never_calls_delta():
     w.set_opt(1900, 1850)
     e.step(PE_T0 + 300)
     assert pb.trades()[0]["exit_reason"] == "target" and d.calls == []
+
+
+def test_delta_stop_missing_is_replaced(keys):
+    sent = []
+    d = Delta()                                                       # bracket accepted, but no stop order is listed on Delta
+    d.hide_stops = True
+    e, w, by = opened(delta=d, sent=sent, real=True)
+    e.step(T0 + 60)
+    c = leg("call")
+    assert c["sl_mode"] == "standalone" and c["sl_order_ids"]
+    assert [b for m, p, b in d.calls if m == "POST" and b.get("stop_order_type") == "stop_loss_order" and b["side"] == "buy"]
+    assert any("SL was missing on Delta" in s for s in sent)
+
+
+def test_app_backup_closes_when_delta_stop_does_not_fire(keys):
+    sent = []
+    d = Delta()
+    d.open_list = [{"id": 900, "stop_order_type": "stop_loss_order", "side": "buy"}]   # the stop "rests" but never fires
+    e, w, by = opened(delta=d, sent=sent, real=True)
+    c = leg("call")
+    w.set(CALL, c["stop_px"] + 5, ask=c["stop_px"] + 6)
+    e.step(T0 + 60)
+    e.step(T0 + 65)
+    assert leg("call")["state"] == "open"                             # under 10 s past the SL: Delta's stop gets its chance
+    e.step(T0 + 71)
+    c = leg("call")
+    assert c["state"] == "closed" and c["exit_reason"] == "stop"
+    assert any("app backup" in str(x) for x in c["sl_log"])
+    assert any("Delta's stop did not fire" in s for s in sent)

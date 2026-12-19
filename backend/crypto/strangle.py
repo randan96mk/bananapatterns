@@ -495,6 +495,10 @@ class Strangle(dh.DeltaErrors):
             _update(t["id"], **kw)
             t.update(kw)
         reason = force or (None if t.get("exit_error") else leg_reason(t, q["mark"] if q else None, now))
+        if reason is None and t.get("mode") == "real":
+            m = q["mark"] if q else None
+            reason = pb.delta_guard(self, t, now, m, f"strangle:{t['id']}", "buy", t["size"], t.get("stop_px"),
+                                    m is not None and m >= t["stop_px"], _update, f"₿ Strangle · REAL · #{t['id']}")
         if reason is None:
             return None
         return self.close(t, now, reason, q)

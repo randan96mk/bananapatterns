@@ -349,11 +349,59 @@ def poll_protection(c: Client, leg: dict) -> Optional[dict]:
         if o.get("state") == "closed" and filled > 0 and o.get("average_fill_price") not in (None, ""):
             sib = [i for i in sl_ids + tp_ids if i != oid]
             return {"kind": kind, "px": float(o["average_fill_price"]), "fees": _num(o.get("paid_commission")), "order_id": oid, "siblings": sib}
-    if not sl_ids and not tp_ids:
-        p = c.position(leg["product_id"])
+    if not sl_ids and not tp_ids or leg.get("sl_mode") == "standalone" and leg.get("bracket_id") not in (None, ""):
+        p = c.position(leg["product_id"])               # no order to read (or a re-placed stop after a bracket): flat = closed there
         if p.get("size") is not None and int(float(p["size"])) == 0:
             return {"kind": None, "px": None, "fees": None, "order_id": None, "siblings": []}
     return None
+
+
+# --- the backup: the app never trusts a resting stop blindly ---------------------------------------------------------------------------
+BACKUP_S = 10.0                                # price past the SL this long with the leg still open → the app closes it itself
+VERIFY_S = 60.0                                # how often a real leg's stop is checked to be resting on Delta
+_beyond: dict = {}
+_verified: dict = {}
+
+
+def backup_due(key: str, beyond: bool, now: float) -> bool:
+    """True once the price has stayed past the SL for BACKUP_S while Delta's stop has not closed the leg."""
+    if not beyond:
+        _beyond.pop(key, None)
+        return False
+    return now - _beyond.setdefault(key, now) >= BACKUP_S
+
+
+def stop_resting(c: Client, product_id: int, exit_side: str) -> bool:
+    """Is any stop-loss order (the bracket's or a standalone one) resting on Delta for this product, on the exit side?"""
+    for o in c.open_orders(product_id):
+        if isinstance(o, dict) and o.get("stop_order_type") == "stop_loss_order" and str(o.get("side") or exit_side) == exit_side:
+            return True
+    return False
+
+
+def verify_stop(c: Client, leg: dict, key: str, now: float, exit_side: str, size: int, sl: Optional[float]) -> Optional[dict]:
+    """Every VERIFY_S for a leg whose SL should rest on Delta: still there? If not, a fresh reduce-only stop order
+    (sl_mode standalone), else app_watch. None when all is well (or Delta could not be read this time);
+    else {upd (leg fields), log, alert}."""
+    if not on_delta(leg) or sl is None or now - _verified.get(key, 0.0) < VERIFY_S:
+        return None
+    _verified[key] = now
+    try:
+        if stop_resting(c, leg["product_id"], exit_side):
+            return None
+    except DeltaError:
+        return None
+    log = ["SL missing on Delta"]
+    try:
+        o = c.stop_order(leg["product_id"], int(size), exit_side, sl, "stop_loss_order")
+        upd = {"sl_mode": "standalone", "sl_order_ids": [o["id"]] if o.get("id") is not None else []}
+        log.append(f"stop order re-placed ✓ SL {px_str(sl)}")
+        alert = f"SL was missing on Delta · re-placed at {px_str(sl)}"
+    except DeltaError as exc:
+        upd = {"sl_mode": "app_watch"}
+        log.append(f"stop re-place rejected: {exc.reason} · app watching")
+        alert = "SL missing on Delta — app watching"
+    return {"upd": upd, "log": log, "alert": alert}
 
 
 def _num(v) -> Optional[float]:
