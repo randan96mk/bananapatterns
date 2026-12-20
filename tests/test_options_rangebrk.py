@@ -403,3 +403,18 @@ def test_a_late_server_skips_the_morning_alert(prev):
     run(c, w, "10:05", "10:06")
     d = rb.day_row(D)
     assert "range_alert" in d["sent_kinds"] and not any(a["kind"] == "range" for a in d["alerts"])
+
+
+def test_chart_shows_the_next_days_range_outside_market_hours(prev):
+    """After 3:30 PM, and before 9:15 AM next morning, the chart is the last session plus the next day's range (the
+    auto one saved at 3:20 PM); during market hours there is none."""
+    c = cfg()
+    w = World(path({"09:15": 25000, "10:30": 25040, "13:00": 24960, "15:30": 25010}))
+    run(c, w, "09:15", "15:25")
+    assert rb.chart_data(c, None, at("11:00"))["next"] is None
+    ch = rb.chart_data(c, None, at("15:45"))
+    nx = ch["next"]
+    assert ch["day"] == D and nx["day"] == NEXT_DAY and nx["source"] == "auto" and nx["from_day"] is True
+    assert nx["high"] == max(k["h"] for k in ch["candles"]) and nx["low"] == min(k["l"] for k in ch["candles"])
+    early = rb.chart_data(c, None, at("08:30", date(2026, 11, 18)))
+    assert early["day"] == D and early["next"]["day"] == NEXT_DAY and early["live"] is False
