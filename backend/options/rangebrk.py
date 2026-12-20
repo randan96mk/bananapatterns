@@ -1166,8 +1166,9 @@ def chart_data(config: AppConfig, day: Optional[str] = None, now: Optional[datet
     stop ("on Kite" when a real SL rests there) and ≈ the premium at the NIFTY target / stop (entry ± pts × |Δ|).
     The time axis runs 9:15 → the time exit (or now). Read-only."""
     now = now or datetime.now(IST)
+    open_day = _trading(now.date()) and now.time() >= time(9, 15)
     if not day:
-        day = now.date().isoformat() if _trading(now.date()) else prev_trading(now.date()).isoformat()
+        day = now.date().isoformat() if open_day else prev_trading(now.date()).isoformat()
     d = day_row(day) or new_day(day)
     c = config.options
     r = d.get("range") or {}
@@ -1196,7 +1197,25 @@ def chart_data(config: AppConfig, day: Optional[str] = None, now: Optional[datet
             "candles": [{"t": k["t"], "e": k["e"], "o": k["o"], "h": k["h"], "l": k["l"], "c": k["c"]} for k in d.get("candles") or []],
             "range": {"high": r.get("high"), "low": r.get("low")} if r.get("high") else None,
             "trades": out, "now": {"e": now.strftime("%H:%M"), "spot": spot} if live else None,
-            "back_inside": d.get("back_inside")}
+            "back_inside": d.get("back_inside"), "next": _next_range(config, day, now)}
+
+
+def _next_range(config: AppConfig, day: str, now: datetime) -> Optional[dict]:
+    """Outside market hours (a weekend / holiday, before 9:15 AM, from 3:30 PM): the next trading day's range, drawn
+    as a band to the right of the last session. None during market hours or when that day has no range yet."""
+    if _trading(now.date()) and time(9, 15) <= now.time() < time(15, 30):
+        return None
+    nd = next_trading(date.fromisoformat(day)).isoformat()
+    if nd <= day:
+        return None
+    r = (day_row(nd) or {}).get("range") or {}
+    if not r.get("high") or not r.get("low"):
+        return None
+    c = config.options
+    src = r.get("source") or "auto"
+    return {"day": nd, "day_label": day_label(nd), "high": r["high"], "low": r["low"], "source": src,
+            "source_label": "auto · editable until the first entry" if src == "auto" else f"edited ({SOURCE_WORD.get(src, src)}) · editable until the first entry",
+            "from_day": src == "auto", "watch_from": c.watch_from, "last_entry": c.last_entry, "range_at": c.range_at}
 
 
 def chart_rev(d: dict, ts: list[dict]) -> str:
