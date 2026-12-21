@@ -265,6 +265,18 @@ Skip this unless you are setting up a new server. Console steps in [docs/CLOUD.m
 8. **Kite developer console**: Redirect URL = `https://banana.<tailnet>.ts.net/api/kite/callback`. Then log in to Kite
    from the dashboard.
 9. **Phones**: install Tailscale (same account), open the URL, Share → Add to Home Screen.
+10. **Optional, your own domain instead of Tailscale (Cloudflare Tunnel + Access)**. In Cloudflare One: an Access
+    application for `app.<domain>` allowing only your email (one-time PIN), and a tunnel whose public hostname is
+    `app.<domain>` → HTTP `banana:8000`. 🖥 Server: put the tunnel token in `.env` as `CLOUDFLARE_TUNNEL_TOKEN=…`
+    (never in git or chat), then, outside market hours:
+    ```bash
+    URL=https://app.<domain>
+    sed -i "s|^KITE_REDIRECT_URL=.*|KITE_REDIRECT_URL=$URL/api/kite/callback|" .env
+    grep -q '^PUBLIC_BASE_URL=' .env && sed -i "s|^PUBLIC_BASE_URL=.*|PUBLIC_BASE_URL=$URL|" .env || echo "PUBLIC_BASE_URL=$URL" >> .env
+    ./docker.sh up
+    ```
+    Then set the Kite developer console's Redirect URL to `$URL/api/kite/callback`. `./docker.sh status` lists the
+    `bananapatterns-tunnel` container; Tailscale keeps working as a backup.
 
 ---
 

@@ -14,6 +14,8 @@ set -e
 cd "$(dirname "$0")"
 PORT="${BP_PORT:-8000}"
 export BP_UID="$(id -u)" BP_GID="$(id -g)"   # the container runs as you, so it can write data/ and logs/
+# 🌐 The Cloudflare tunnel container runs only when .env has CLOUDFLARE_TUNNEL_TOKEN (see docker-compose.yml)
+grep -qE '^CLOUDFLARE_TUNNEL_TOKEN=.+' .env 2>/dev/null && export COMPOSE_PROFILES=tunnel
 
 # Docker Desktop's "user" install puts the docker command in ~/.docker/bin, which a terminal opened earlier (or
 # one whose PATH lacks it) can't see; look in the usual Docker Desktop / OrbStack / Homebrew places too.
