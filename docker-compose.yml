@@ -28,6 +28,26 @@ services:
         max-size: "10m"
         max-file: "3"
 
+  # 🌐 Cloudflare Tunnel: https://app.<your domain> → this app, behind Cloudflare Access (your email code). The
+  # tunnel dials out, so no port opens on this server and its IP is never shown. It starts only when .env has
+  # CLOUDFLARE_TUNNEL_TOKEN (docker.sh then turns on the "tunnel" profile); the token goes to this container alone.
+  # In Cloudflare the tunnel's public hostname points to http://banana:8000 (the app on the compose network).
+  tunnel:
+    image: cloudflare/cloudflared:2026.11.2
+    container_name: bananapatterns-tunnel
+    profiles: ["tunnel"]
+    restart: unless-stopped
+    command: tunnel --no-autoupdate run
+    environment:
+      TUNNEL_TOKEN: ${CLOUDFLARE_TUNNEL_TOKEN:-}
+    depends_on:
+      - banana
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
+
   # 🤖 Local AI (Ollama): reachable only from the app on the compose network, nothing published. Models live in
   # ./data/ai (they survive rebuilds) and are downloaded from the System › AI page. Low CPU priority next to the app.
   ollama:
