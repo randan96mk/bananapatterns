@@ -150,3 +150,14 @@ def test_19_nov_follow_up_shapes(text, action, value):
         assert a["cost"] is True
     if action == "add":
         assert not dc.looks_like_hint(dc.decode(text, date(2026, 11, 19)), text)
+
+
+@pytest.mark.parametrize("text", ["BUY SENSEX 82900 PE AT CMP\n\n2 LOTS", "BUY NIFTY 25500 CE AT CMP 2 LOTS"])
+def test_at_cmp_then_lots_is_a_market_entry_not_a_level(text):
+    """24 Dec #173: the "2" of "2 LOTS" was read as an entry level of 2, so the card waited for a correction and the
+    channel's targets 600/650/700 were dropped as typos against it."""
+    from datetime import datetime
+    d = dc.decode(text, datetime(2026, 12, 24, 10, 16))
+    assert d["entry"]["mode"] == "market" and d["entry"]["lo"] is None
+    assert (d.get("size_hint") or {}).get("lots") == 2
+    assert dc.decode("buy nifty 25500 ce at 280 2 lots", datetime(2026, 12, 24, 10, 16))["entry"]["lo"] == 280
