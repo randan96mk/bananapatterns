@@ -48,6 +48,7 @@ ABOVE_WORDS = ("above", "abv", "abb", "ab")         # 7 Dec: "ABB 700++" / "ab 7
 ENTRY_RE = re.compile(r"\b(above|abv|abb|ab|below|near|around|at|cmp|from)\b\s*(?:rs\.?\s*)?" + NUM +
                       r"(?:\s*(?:-|–|to|and|/)\s*" + NUM + r")?|@\s*" + NUM, re.I)
 BARE_RE = re.compile(r"[ \t]*[:\-–]?[ \t]*(\d+(?:\.\d+)?)(?:[ \t]*(?:-|–|to)[ \t]*(\d+(?:\.\d+)?))?(?![\d.])(?![ \t]*(?:lots?|qty|quantity|%|x\b|times))", re.I)
+LOTS_AFTER_RE = re.compile(r"\s*(?:lots?|qty|quantity)\b", re.I)
 STRIKE_RE = re.compile(r"(?<![\d.])(\d{3,6}(?:\.\d+)?)\s*(?:([a-z]+)\s+)?(ce|pe|call|put)\b|(?<![\d.])(\d{3,6})(c|p)\b", re.I)
 
 
@@ -298,6 +299,8 @@ def _entry(text: str, after: int, strike: Optional[float]) -> dict:
         lo = _num(m.group(2) or m.group(4))
         hi = _num(m.group(3)) if m.group(3) else None
         if lo is None or (strike is not None and lo == strike):
+            continue
+        if LOTS_AFTER_RE.match(body, m.end()):            # 24 Dec #173: "AT CMP\n\n2 LOTS" is a size, not a level of 2
             continue
         if hi is not None:
             hi = _expand(lo, hi)
