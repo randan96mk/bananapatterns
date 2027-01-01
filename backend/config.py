@@ -355,7 +355,7 @@ class RealConfig:
     preview_time: str = "09:00"            # a Telegram line listing the day's orders before they go ("" = off)
     send_time: str = "09:16"               # the day's orders (EXITs, then BUYs) go out from here...
     send_until: str = "09:30"              # ...until here (missed: not sent that day, with an alert)
-    stop_check_min: int = 5                # stops watched with live prices every N minutes in market hours
+    stop_check_min: int = 1                # stops watched with live prices every N minutes in market hours
     max_buys_per_day: int = 5
     send_gap_s: float = 10.0               # seconds between two webhooks (1–30): one engine cycle apart, so none is overwritten
     send_stop: bool = False                # also send each BUY's stop to Tradetron (sig_stop) so Tradetron can exit on its
@@ -1146,4 +1146,9 @@ def load_config(config: AppConfig | None = None) -> AppConfig:
                 config.options = OptionsConfig()
                 set_setting(conn, "config.options", json.dumps(asdict(config.options)))
             set_setting(conn, "migrated.options_nrange", "1")
+        if not get_setting(conn, "migrated.real_stop_1m"):       # once: the Real stop check every 1 min (was 5)
+            if config.real.stop_check_min == 5:
+                config.real.stop_check_min = 1
+                set_setting(conn, "config.real", json.dumps(asdict(config.real)))
+            set_setting(conn, "migrated.real_stop_1m", "1")
     return config

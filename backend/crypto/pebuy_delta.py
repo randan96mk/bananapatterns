@@ -404,6 +404,57 @@ def verify_stop(c: Client, leg: dict, key: str, now: float, exit_side: str, size
     return {"upd": upd, "log": log, "alert": alert}
 
 
+# --- paper legs: the mark's high / low between the ~5 s checks ------------------------------------------------------------
+# Delta's 1-minute MARK candles (MARK:<symbol>) since the entry, read at most every MX_EVERY_S per leg: a touch of the stop /
+# target between two checks still closes the paper leg, at that level (what Delta's resting order would have done).
+MX_EVERY_S = 15
+_mx: dict = {}
+
+
+def mark_extremes(client, t: dict, now: float) -> Optional[tuple]:
+    """(high, low) of the leg's mark over the whole minutes since its entry, or None (a REAL leg, nothing yet, a failed read)."""
+    if t.get("mode") == "real" or not t.get("symbol") or not t.get("entry_at"):
+        return None
+    key = (t.get("symbol"), t.get("id"))
+    c = _mx.get(key)
+    if c and now - c[0] < MX_EVERY_S:
+        return c[1]
+    start = int(float(t["entry_at"])) // 60 * 60 + 60              # the first whole minute after the entry
+    out = None
+    if now >= start:
+        try:
+            cs = [x for x in client.candles(f"MARK:{t['symbol']}", "1m", start, int(now) + 60) if x["t"] >= start]
+            if cs:
+                out = (max(x["h"] for x in cs), min(x["l"] for x in cs))
+        except Exception:
+            out = None
+    if len(_mx) > 500:
+        _mx.clear()
+    _mx[key] = (now, out)
+    return out
+
+
+def paper_touch(t: dict, ext: Optional[tuple], short: bool) -> Optional[tuple]:
+    """(reason, level) when the mark's high / low reached the stop (checked first) or the target, else None."""
+    if not ext:
+        return None
+    hi, lo = ext
+    if short:                                                       # a sold option: the stop is above, the target below
+        if hi >= t["stop_px"]:
+            return "stop", t["stop_px"]
+        if lo <= t["target_px"]:
+            return "target", t["target_px"]
+        return None
+    if lo <= t["stop_px"]:                                          # a bought option: the stop is below, the target above
+        return "stop", t["stop_px"]
+    ml = t.get("max_loss_px")
+    if ml is not None and lo <= ml:
+        return "max_loss", ml
+    if hi >= t["target_px"]:
+        return "target", t["target_px"]
+    return None
+
+
 def _num(v) -> Optional[float]:
     try:
         return None if v in (None, "") else float(v)

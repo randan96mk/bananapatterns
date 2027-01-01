@@ -418,3 +418,65 @@ def test_chart_shows_the_next_days_range_outside_market_hours(prev):
     assert nx["high"] == max(k["h"] for k in ch["candles"]) and nx["low"] == min(k["l"] for k in ch["candles"])
     early = rb.chart_data(c, None, at("08:30", date(2026, 11, 18)))
     assert early["day"] == D and early["next"]["day"] == NEXT_DAY and early["live"] is False
+
+
+# --- 📡 exits on every streamed tick (1 Jan: a wick through the target between two ~30 s quotes was missed) ------------------
+
+def _opened(c, w):
+    run(c, w, "09:15", "09:45")
+    t = rb.open_trade()
+    assert t and t["side"] == "CE"
+    return t
+
+
+def test_a_streamed_tick_through_the_target_exits_at_once(prev):
+    from types import SimpleNamespace
+    c = cfg()
+    w = World(path({"09:15": 25000, "09:40": 25100}))
+    t = _opened(c, w)
+    rb._tcache.clear()
+    assert rb.stream_keys() == ["NSE:NIFTY 50", f"NFO:{t['tradingsymbol']}"]
+    st = SimpleNamespace(config=c, client=w)
+    assert rb.on_ticks(st, {"NSE:NIFTY 50": t["target_lvl"] - 5}, 100.0, at("09:46")) is None       # not there yet
+    w.now = "09:46"
+    assert rb.on_ticks(st, {"NSE:NIFTY 50": t["target_lvl"] + 1}, 100.5, at("09:46")) == "target"
+    x = rb.trade_by_id(t["id"])
+    assert (x["state"], x["why"]) == ("closed", "target") and rb.open_trade() is None and rb.stream_keys() == []
+
+
+def test_a_touch_between_two_passes_still_exits_on_the_next_pass(prev):
+    c = cfg()
+    w = World(path({"09:15": 25000, "09:40": 25100}))
+    t = _opened(c, w)
+    rb._keep(t["id"], t["target_lvl"] + 3, None)               # the stream saw the wick; the pass's own quote is back below
+    w.now = "09:47"
+    rb.tick(c, w, at("09:47"))
+    x = rb.trade_by_id(t["id"])
+    assert (x["state"], x["why"]) == ("closed", "target")
+
+
+def test_a_streamed_dip_through_the_nifty_stop_exits(prev):
+    from types import SimpleNamespace
+    c = cfg()
+    w = World(path({"09:15": 25000, "09:40": 25100}))
+    t = _opened(c, w)
+    rb._tcache.clear()
+    w.now = "09:46"
+    assert rb.on_ticks(SimpleNamespace(config=c, client=w), {"NSE:NIFTY 50": t["stop_lvl"] - 1}, 200.0, at("09:46")) == "stop"
+    assert rb.trade_by_id(t["id"])["why"] == "stop"
+
+
+def test_the_real_stop_check_moves_to_every_minute_once():
+    """A saved Real stop check of the old default (5 min) becomes 1 min, once; a value chosen later stays."""
+    import json
+    from dataclasses import asdict
+
+    from backend.config import RealConfig, load_config
+    from backend.database.models import get_db, set_setting
+    with get_db() as conn:
+        set_setting(conn, "config.real", json.dumps({**asdict(RealConfig()), "stop_check_min": 5}))
+        conn.execute("DELETE FROM app_settings WHERE key = 'migrated.real_stop_1m'")
+    assert load_config().real.stop_check_min == 1
+    with get_db() as conn:
+        set_setting(conn, "config.real", json.dumps({**asdict(RealConfig()), "stop_check_min": 5}))
+    assert load_config().real.stop_check_min == 5                          # once: a later choice of 5 is kept

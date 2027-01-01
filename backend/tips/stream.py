@@ -106,6 +106,7 @@ class Stream:
         self._dead = False
         self.subscribed: dict = {}            # token -> mode asked of the ticker
         self.routes: dict = {}                # hid -> {opt, spot, tick, plan, key}
+        self.rb_tokens: dict = {}             # token -> quote key: the range breakout's NIFTY + option
         self.over_cap = 0
         self.reconnects = 0
         self.backoff = 0.0
@@ -122,8 +123,20 @@ class Stream:
 
     # --- lifecycle ---------------------------------------------------------------------------------------------------------
 
+    def tips_on(self) -> bool:
+        return bool(getattr(self.state.config.tips, "quote_stream", False))
+
+    def rb_keys(self) -> list:
+        """🧩 the NIFTY range breakout's open trade (NIFTY + its option), streamed whatever tips.quote_stream says."""
+        try:
+            from backend.options import rangebrk as rb
+            return rb.stream_keys()
+        except Exception:
+            logger.exception("Range breakout stream keys failed")
+            return []
+
     def enabled(self) -> bool:
-        return bool(getattr(self.state.config.tips, "quote_stream", False)) and not self._stop.is_set()
+        return not self._stop.is_set() and (self.tips_on() or bool(self.rb_keys()))
 
     def start(self) -> None:
         if any(t.is_alive() for t in self._threads):
@@ -183,7 +196,7 @@ class Stream:
             return False, "Kite login expired"
         if getattr(cl, "session_dead", False) is True:                 # Kite rejected the token: wait for the next login
             return False, "Kite session ended"
-        exchs = {h.get("exchange") for h in tr.tracked_hints() if h.get("exchange")} or {"NFO"}
+        exchs = ({h.get("exchange") for h in tr.tracked_hints() if h.get("exchange")} if self.tips_on() else set()) or {"NFO"}
         if not any(tr.session_open(x, now) for x in exchs):          # the sessions of the hints it would carry
             return False, "market closed"
         other = self._lease_other()
@@ -324,8 +337,9 @@ class Stream:
         from backend.tips import kite_orders as ko
         from backend.tips import track as tr
         cfg = self.state.config
-        hs = tr.tracked_hints()
-        kh = [h for h in tr.kite_tick_hints(now) if fx.wants_ticks(h, ko.mode(cfg), now)]
+        on = self.tips_on()                       # off: only the range breakout's trade rides the stream
+        hs = tr.tracked_hints() if on else []
+        kh = [h for h in tr.kite_tick_hints(now) if fx.wants_ticks(h, ko.mode(cfg), now)] if on else []
         tick_ids = {h["id"] for h in kh}
         seen = {h["id"] for h in hs}
         cands = []
@@ -359,6 +373,13 @@ class Stream:
                 if modes.get(t) != MODE_FULL:
                     modes[t] = m
             routes[h["id"]] = {"opt": opt, "spot": spot, "tick": tick, "plan": is_plan, "key": qk}
+        rb = {}
+        for k in self.rb_keys():
+            tok = self.token_of(k)
+            if tok is not None:
+                rb[tok] = k
+                modes.setdefault(tok, MODE_LTP)
+        self.rb_tokens = rb
         return routes, modes, over
 
     def _resubscribe(self, now: datetime) -> None:
@@ -463,6 +484,13 @@ class Stream:
         with self._tlock:
             got, self._latest = self._latest, {}
         self.px.update(got)
+        rbt = self.rb_tokens
+        if rbt and any(k in got for k in rbt):
+            try:
+                from backend.options import rangebrk as rb
+                rb.on_ticks(self.state, {rbt[k]: got[k][0] for k in rbt if k in got}, m)
+            except Exception:
+                logger.exception("Range breakout stream exit failed")
         with self._mlock:
             routes = dict(self.routes)
         hids, self._pending = set(self._pending), set()
@@ -561,6 +589,11 @@ def ensure(state, ticker_factory: Optional[Callable] = None) -> Optional[dict]:
     state.tips_stream_ok), stop and drop it otherwise. The status, or None (off)."""
     global STREAM
     on = bool(getattr(state.config.tips, "quote_stream", False))
+    try:                                          # 🧩 the range breakout's open trade wants it too
+        from backend.options import rangebrk as rb
+        on = on or bool(rb.stream_keys())
+    except Exception:
+        pass
     if on and getattr(state, "tips_stream_ok", False):
         if STREAM is None:
             STREAM = Stream(state, ticker_factory)

@@ -1358,6 +1358,13 @@ class Scheduler:
             res["sent"] = rb.send_pending(self.state.config, self.notifier(), now)
         except Exception:
             logger.exception("Options alerts failed")
+        if bool(res.get("open")) != getattr(self, "_rb_open", None):       # 📡 a trade opened / closed: the stream follows
+            self._rb_open = bool(res.get("open"))
+            try:
+                from backend.tips import stream as tips_stream
+                tips_stream.ensure(self.state)
+            except Exception:
+                logger.exception("Options stream ensure failed")
         return res
 
     def _rerun_breakout(self) -> None:

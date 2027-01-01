@@ -12,7 +12,7 @@
              aligned to 9:15): a close above the range high buys a CE, a close below the low a PE (only closes count,
              never a wick). The strike: delta closest to `delta` (CE) / −`delta` (PE) on the nearest weekly expiry
              (chain.py / greeks.py). Paper fill at the ask.
-  exits      first one hit wins, on live quotes every scheduler pass (~30 s): target NIFTY +`target_pts` from the entry
+  exits      first one hit wins, on every Kite stream tick (NIFTY + the option) and on live quotes every ~30 s: target NIFTY +`target_pts` from the entry
              candle's close · stop NIFTY −`stop_pts` · premium stop: the option `prem_stop_pts` under the price paid ·
              `time_exit` · the kill switch · Exit now. Paper exit at the bid. Real: an SL SELL rests on Kite at the premium
              stop from the fill; the other exits cancel it and sell at MARKET (rangebrk_kite.py).
@@ -765,8 +765,92 @@ def _entered(d: dict, t: dict, now: datetime) -> None:
     _alert(d, f"entry|{n}", "entry", {"trade": t})
 
 
+# --- 📡 the exits on every streamed tick (the Kite WebSocket of backend/tips/stream.py) ----------------------------------
+# While a trade is open the stream carries NIFTY and the option. Each tick is checked against the stop / target at once
+# (on_ticks), and the highest / lowest NIFTY and the lowest premium since the last pass are kept (_ext), so the ~30 s pass
+# (_watch) still sees a touch that happened between its quotes.
+_ext: dict = {}            # {tid, hi, lo, plo}: the extremes since the last _watch
+_tcache: dict = {}         # {at, t}: the open trade, re-read at most every TCACHE_S
+TCACHE_S = 2.0
+
+
+def _cached_trade(mono: float) -> Optional[dict]:
+    if mono - _tcache.get("at", -1e9) >= TCACHE_S:
+        _tcache.update(at=mono, t=open_trade())
+    return _tcache.get("t")
+
+
+def stream_keys() -> list[str]:
+    """The quote keys the stream should carry: NIFTY and the open trade's option (none with no open trade)."""
+    t = open_trade()
+    if not t or not t.get("tradingsymbol"):
+        return []
+    return [ch.INDEX_KEY, f"NFO:{t['tradingsymbol']}"]
+
+
+def _hit(t: dict, hi: Optional[float], lo: Optional[float], plo: Optional[float], real: bool) -> Optional[str]:
+    """The exit the extremes reach (stops before the target), else None."""
+    sgn = 1 if t["side"] == "CE" else -1
+    fav, adv = (hi, lo) if sgn > 0 else (lo, hi)
+    if adv is not None and (adv - t["stop_lvl"]) * sgn <= 0:
+        return "stop"
+    if plo is not None and plo <= t["prem_stop"] and not (real and t.get("sl_mode") == "kite"):     # Real: the SL on Kite
+        return "prem_stop"
+    if fav is not None and (fav - t["target_lvl"]) * sgn >= 0:
+        return "target"
+    return None
+
+
+def _keep(tid: int, spot: Optional[float], px: Optional[float]) -> dict:
+    e = _ext if _ext.get("tid") == tid else {}
+    if not e:
+        _ext.clear()
+        _ext.update(tid=tid, hi=None, lo=None, plo=None)
+        e = _ext
+    if spot:
+        e["hi"] = spot if e["hi"] is None else max(e["hi"], spot)
+        e["lo"] = spot if e["lo"] is None else min(e["lo"], spot)
+    if px:
+        e["plo"] = px if e["plo"] is None else min(e["plo"], px)
+    return e
+
+
+def on_ticks(state, prices: dict, mono: float, now: Optional[datetime] = None) -> Optional[str]:
+    """The stream's ticks ({quote key: ltp}): a stop / target touched exits at once. The exit, or None."""
+    t = _cached_trade(mono)
+    if not t:
+        return None
+    spot, px = _f(prices.get(ch.INDEX_KEY)), _f(prices.get(f"NFO:{t.get('tradingsymbol')}"))
+    if not spot and not px:
+        return None
+    real = t.get("mode") == "real"
+    if real and (t.get("exiting") or t.get("hand")):
+        return None
+    why = _hit(t, spot, spot, px, real)
+    _keep(t["id"], spot, px)
+    if not why:
+        return None
+    now = now or datetime.now(IST)
+    config = state.config
+    with _lock:
+        cur = open_trade()
+        if not cur or cur["id"] != t["id"] or (cur.get("mode") == "real" and (cur.get("exiting") or cur.get("hand"))):
+            _tcache.clear()
+            return None
+        if spot:
+            cur["last_spot"] = spot
+        d = ensure_day(now.date().isoformat(), now)
+        _log(d, now, f"{why} touched on the live stream · NIFTY {num(spot, 2) if spot else '—'}")
+        _close(config, getattr(state, "client", None), cur, now, why, d)
+        _save_day(d)
+        _tcache.clear()
+        _ext.clear()
+    return why
+
+
 def _watch(config: AppConfig, client, t: dict, now: datetime, d: Optional[dict] = None) -> Optional[str]:
-    """The exits on live quotes (first one hit wins; the stops are checked before the target): None while none hit."""
+    """The exits on live quotes and on the stream's extremes since the last pass (first one hit wins; the stops are
+    checked before the target): None while none hit."""
     spot = px = None
     if _has_token(client):
         try:
@@ -790,14 +874,11 @@ def _watch(config: AppConfig, client, t: dict, now: datetime, d: Optional[dict] 
     if real and (t.get("exiting") or t.get("hand")):       # a sell waiting on Kite, or the owner exits by hand
         _update_trade(t)
         return None
-    sgn = 1 if t["side"] == "CE" else -1
-    if spot:
-        if (spot - t["stop_lvl"]) * sgn <= 0:
-            return "stop"
-    if px and px <= t["prem_stop"] and not (real and t.get("sl_mode") == "kite"):     # Real: the SL on Kite does it
-        return "prem_stop"
-    if spot and (spot - t["target_lvl"]) * sgn >= 0:
-        return "target"
+    e = _keep(t["id"], spot, px)                   # this quote plus every streamed tick since the last pass
+    why = _hit(t, e["hi"], e["lo"], e["plo"], real)
+    _ext.clear()
+    if why:
+        return why
     if now.time() >= hm(t.get("time_exit") or config.options.time_exit):
         return "time"
     if spot or px:
