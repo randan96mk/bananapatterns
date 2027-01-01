@@ -36,6 +36,7 @@ from backend.database.models import get_candles, get_db, get_setting, now_ist, s
 from backend.logging_config.logger import setup_logger
 from backend.options import candles_util
 from backend.options import chain as ch
+from backend.options import gaprange as gr
 from backend.options import instruments as oi
 from backend.options.bias import hm
 from backend.timefmt import ampm
@@ -49,12 +50,16 @@ REAL_WORD = "REAL"                # the confirm typed to turn Real (Kite) on
 DAYS = ("Mon", "Tue", "Wed", "Thu", "Fri")
 SWITCHES = ("enabled", "paper", "real", "telegram", "kill")
 RULE_KEYS = ("range_at", "alert_at", "watch_from", "candle_min", "last_entry", "delta", "expiry", "lots", "entries_day", "stop_pts",
-             "prem_stop_pts", "target_pts", "time_exit", "days", "sanity_pct", "kite_lots_max", "day_loss_cap")
+             "prem_stop_pts", "target_pts", "time_exit", "days", "sanity_pct", "kite_lots_max", "day_loss_cap",
+             "gap_mode", "gap_min_pts", "gap_level_min", "gap_level_max", "gap_fallback_pts", "gap_width_min", "gap_width_max",
+             "gap_lookback", "gap_lv_days", "gap_lv_swings", "gap_lv_close", "gap_lv_pivots", "gap_lv_round", "gap_preopen",
+             "gap_final_at", "gap_entry_from", "gap_ask")
 TICK_START, TICK_END = time(9, 0), time(15, 40)
 WHY = {"target": "target", "stop": "stop (NIFTY)", "prem_stop": "stop (premium)", "time": "time exit", "kill": "kill switch",
        "exit_now": "exit now"}
 STOPS = ("stop", "prem_stop")
-SOURCE_WORD = {"auto": "auto", "telegram": "Telegram", "web": "website", "reset": "reset to auto"}
+SOURCE_WORD = {"auto": "auto", "telegram": "Telegram", "web": "website", "reset": "reset to auto", "gap": "gap range",
+               "saved": "kept the saved range", "no answer": "no answer · the saved range"}
 ALERT_LATE_MIN = 45               # the 9:15 AM range alert is not sent later than this after its time
 LATE_S = 90                       # a candle close seen later than one candle + this is recorded, not traded
 PREVIEW_S = 300                   # "the option it would buy": one chain look per 5 minutes while watching
@@ -356,7 +361,9 @@ def set_range(config: AppConfig, high: Optional[float] = None, low: Optional[flo
         if why:
             raise RangeError(why)
         old = {"high": _f(cur.get("high")), "low": _f(cur.get("low"))} if cur else None
-        d["range"] = {"high": round(new_h, 2), "low": round(new_l, 2), "source": source, "at": now.isoformat(timespec="seconds"), "t": ampm(now)}
+        fixed = sorted(set(cur.get("fixed") or []) | {k for k, v in (("high", high), ("low", low)) if v is not None})
+        d["range"] = {"high": round(new_h, 2), "low": round(new_l, 2), "source": source, "at": now.isoformat(timespec="seconds"), "t": ampm(now),
+                      "fixed": fixed}
         d["history"].append({"at": now.isoformat(timespec="seconds"), "t": ampm(now), "source": source, "old": old,
                              "new": {"high": round(new_h, 2), "low": round(new_l, 2)}})
         if source == "web":
@@ -580,6 +587,14 @@ def tick(config: AppConfig, client, now: Optional[datetime] = None) -> dict:
             _close(config, client, tr, now, "kill", d)
             ran.append("kill")
             tr = None
+        if c.gap_mode != "off" and time(9, 8) <= t < hm(c.last_entry) and not tr:
+            try:
+                r = _gap(config, client, d, now)
+                if r:
+                    ran.append(r)
+            except Exception as exc:
+                logger.exception("Options gap range failed")
+                _log(d, now, f"gap range failed · {str(exc)[:80]}")
         if t >= hm(c.alert_at) and t < hm(c.time_exit) and "range_alert" not in d.get("sent_kinds", []):
             d.setdefault("sent_kinds", []).append("range_alert")
             late = now.strftime("%H:%M") >= _hhmm(c.alert_at, ALERT_LATE_MIN)      # a server up late skips the morning alert
@@ -684,6 +699,14 @@ def _on_close(config: AppConfig, client, d: dict, k: dict, w: str, fresh: bool, 
     side = "CE" if w == "above" else "PE"
     if k["e"] > c.last_entry.zfill(5):
         return None
+    g = d.get("gap") or {}
+    if g.get("moved") and not g.get("keep"):
+        if k["e"] < c.gap_entry_from.zfill(5):
+            _log(d, now, f"{ampm(k['e'])} close {w} the range · gap day: entries from {ampm(c.gap_entry_from)}")
+            return None
+        if c.gap_ask and not g.get("ok"):
+            _log(d, now, f"{ampm(k['e'])} close {w} the range · waiting for your OK on the moved range")
+            return None
     gate = _gate(config, d, now, client)
     if gate:
         _log(d, now, f"{k['e']} close {num(k['c'], 2)} {w} the range · no entry: {gate}")
@@ -961,6 +984,191 @@ def _finish(config: AppConfig, d: dict, now: datetime, why: Optional[str]) -> No
             _alert(d, "no_trade", "no_trade", {"day": d["day"], "reason": reason})
 
 
+# --- the gap range (backend/options/gaprange.py) -------------------------------------------------------------------
+
+def _prev_close(day: str) -> Optional[float]:
+    p = _prev_daily(day)
+    return float(p["close"]) if p and p.get("close") else None
+
+
+def _gap_levels(config: AppConfig, client, d: dict, spot: float) -> list[dict]:
+    """The chart levels for the day, once (the past sessions' daily candles from the database, their 1-minute bars from
+    Kite for the 15-minute swings)."""
+    g = d["gap"]
+    if g.get("levels") is not None:
+        return g["levels"]
+    c = config.options
+    n = int(c.gap_lookback)
+    with get_db() as conn:
+        rows = get_candles(conn, oi.INDEX_TOKEN, limit=n + 10)
+    daily = [r for r in rows if str(r["date"])[:10] < d["day"]][-n:]
+    minute: dict = {}
+    if c.gap_lv_swings and daily and _has_token(client):
+        try:
+            frm, to = date.fromisoformat(str(daily[0]["date"])[:10]), date.fromisoformat(str(daily[-1]["date"])[:10])
+            minute = {k: v for k, v in candles_util.from_kite(client.historical_minute(oi.INDEX_TOKEN, frm, to)).items() if k < d["day"]}
+        except Exception as exc:
+            logger.info("Options gap swings failed: %s", exc)
+    on = {k: bool(getattr(c, f)) for k, f in gr.KINDS.items()}
+    g["levels"] = gr.levels(daily, minute, on, spot)
+    return g["levels"]
+
+
+def _gap_apply(config: AppConfig, d: dict, res: dict, now: datetime, stage: str) -> bool:
+    """Put a decision in use (or go back to the saved range). True when the range changed."""
+    g, cur = d["gap"], d.get("range") or {}
+    sv = g["saved"]
+    new = {"high": res["high"], "low": res["low"]} if res["move"] else {"high": sv["high"], "low": sv["low"]}
+    fixed = list(cur.get("fixed") or [])
+    for side in fixed:
+        new[side] = cur[side]
+    if (cur.get("high"), cur.get("low")) == (new["high"], new["low"]):
+        return False
+    if not res["move"] and not g.get("applied"):
+        return False
+    g["applied"] = bool(res["move"])
+    old = {"high": _f(cur.get("high")), "low": _f(cur.get("low"))}
+    src = "gap" if res["move"] else (cur.get("source") if fixed else sv.get("source") or "auto")
+    d["range"] = {"high": round(float(new["high"]), 2), "low": round(float(new["low"]), 2), "source": src,
+                  "at": now.isoformat(timespec="seconds"), "t": ampm(now), "fixed": fixed}
+    d["history"].append({"at": now.isoformat(timespec="seconds"), "t": ampm(now), "source": "gap", "old": old,
+                         "new": {"high": d["range"]["high"], "low": d["range"]["low"]}, "note": f"{stage} · {res['why']}"})
+    return True
+
+
+def _gap(config: AppConfig, client, d: dict, now: datetime) -> Optional[str]:
+    """9:08 the pre-open proposal, 9:15 the open, gap_final_at the final range; gap_entry_from with Ask me on and no
+    answer: back to the saved range. One step a pass; each once a day."""
+    c = config.options
+    t = now.time()
+    if d.get("locked") or d.get("skip") or not c.enabled or not day_on(config, now.date()):
+        return None
+    cur = d.get("range") or {}
+    if not cur:
+        return None
+    g = d.setdefault("gap", {})
+    if g.get("keep"):
+        return None
+    g.setdefault("saved", {"high": cur["high"], "low": cur["low"], "source": cur.get("source") or "auto", "fixed": list(cur.get("fixed") or [])})
+    if g.get("moved") and c.gap_ask and not g.get("ok") and t >= hm(c.gap_entry_from):
+        keep_saved(config, "no answer", now, d)
+        return "gap_no_answer"
+    if "final" in g:
+        return None
+    fixed = tuple(cur.get("fixed") or ())
+    if len(fixed) == 2:
+        g["final"] = {"move": False, "why": "both sides set by you"}
+        return None
+    if t >= hm(c.gap_final_at):
+        bars = _today_bars(client, d["day"]) if _has_token(client) else []
+        f5 = gr.first5(bars)
+        if not f5:
+            return None
+        lv = _gap_levels(config, client, d, f5["open"])
+        res = gr.decide(c, g["saved"], float(f5["open"]), lv, f5, fixed)
+        res.update({"t": ampm(now), "open": f5["open"], "first5": f5})
+        g["final"] = res
+        g["moved"] = bool(res["move"])
+        changed = _gap_apply(config, d, res, now, "final")
+        if res["move"] or changed or g.get("open", {}).get("move") or g.get("pre", {}).get("move"):
+            _log(d, now, f"gap range final · {res['why']}")
+            _alert(d, "gap_final", "gap", {"stage": "final", "res": res, "range": d.get("range"), "saved": g["saved"], "day": d["day"],
+                                           "entry_from": c.gap_entry_from, "ask": bool(c.gap_ask)})
+            return "gap_final"
+        return None
+    if t >= time(9, 16) and "open" not in g:
+        bars = _today_bars(client, d["day"]) if _has_token(client) else []
+        first = next((b for b in bars if b["t"] == "09:15"), None)
+        if not first:
+            return None
+        op = float(first["o"])
+        lv = _gap_levels(config, client, d, op)
+        res = gr.decide(c, g["saved"], op, lv, None, fixed)
+        res.update({"t": ampm(now), "open": op})
+        g["open"] = res
+        pre = g.get("pre") or {}
+        same = pre.get("move") == res["move"] and (not res["move"] or (pre.get("high"), pre.get("low")) == (res["high"], res["low"]))
+        _gap_apply(config, d, res, now, "9:15 open")
+        if (res["move"] or pre.get("move")) and not same:
+            _log(d, now, f"gap range at the open · {res['why']}")
+            _alert(d, "gap_open", "gap", {"stage": "open", "res": res, "range": d.get("range"), "saved": g["saved"], "day": d["day"],
+                                          "final_at": c.gap_final_at, "entry_from": c.gap_entry_from})
+            return "gap_open"
+        return None
+    if c.gap_preopen and time(9, 8) <= t < time(9, 15) and "pre" not in g and _has_token(client):
+        spot, pc = _spot(client, None), _prev_close(d["day"])
+        if not spot or not pc:
+            return None
+        if abs(spot - pc) < 0.05:
+            g["pre"] = {"move": False, "why": "no pre-open price from Kite (still yesterday's close)", "t": ampm(now)}
+            return None
+        lv = _gap_levels(config, client, d, spot)
+        res = gr.decide(c, g["saved"], spot, lv, None, fixed)
+        res.update({"t": ampm(now), "open": spot})
+        g["pre"] = res
+        if res["move"]:
+            _gap_apply(config, d, res, now, "pre-open")
+            _log(d, now, f"gap range proposed (pre-open {num(spot, 2)}) · {res['why']}")
+            _alert(d, "gap_pre", "gap", {"stage": "pre", "res": res, "range": d.get("range"), "saved": g["saved"], "day": d["day"],
+                                         "final_at": c.gap_final_at, "entry_from": c.gap_entry_from})
+            return "gap_pre"
+    return None
+
+
+def keep_saved(config: AppConfig, who: str = "web", now: Optional[datetime] = None, d: Optional[dict] = None) -> dict:
+    """↩ Keep the saved range: the gap move is undone for the day (refused once locked)."""
+    now = now or datetime.now(IST)
+    with _lock:
+        own = d is None
+        d = d or ensure_day(range_day(config, now).isoformat(), now)
+        if d.get("locked"):
+            raise RangeError(f"the range locked at the first entry ({d.get('locked_t') or 'today'})")
+        g = d.setdefault("gap", {})
+        cur = d.get("range") or {}
+        sv = g.get("saved") or {"high": cur.get("high"), "low": cur.get("low")}
+        g["keep"] = {"by": who, "t": ampm(now)}
+        if (cur.get("high"), cur.get("low")) != (sv.get("high"), sv.get("low")):
+            d["range"] = {"high": sv["high"], "low": sv["low"], "source": sv.get("source") or "auto", "at": now.isoformat(timespec="seconds"),
+                          "t": ampm(now), "fixed": list(sv.get("fixed") or [])}
+            d["history"].append({"at": now.isoformat(timespec="seconds"), "t": ampm(now), "source": "saved" if who != "no answer" else "no answer",
+                                 "old": {"high": _f(cur.get("high")), "low": _f(cur.get("low"))}, "new": {"high": sv["high"], "low": sv["low"]}, "by": who})
+        _log(d, now, f"gap range undone · the saved range {num(sv.get('low'))} – {num(sv.get('high'))} stays ({SOURCE_WORD.get(who, who)})")
+        if who != "telegram":
+            _alert(d, f"gap_keep|{len(d['history'])}", "gap_keep", {"range": d.get("range"), "who": who, "t": ampm(now), "day": d["day"]})
+        if own:
+            _save_day(d)
+        return d
+
+
+def gap_ok(config: AppConfig, who: str = "web", now: Optional[datetime] = None) -> dict:
+    """✅ Use it: the moved range is OK'd (Ask me on: entries may start from gap_entry_from)."""
+    now = now or datetime.now(IST)
+    with _lock:
+        d = ensure_day(range_day(config, now).isoformat(), now)
+        g = d.setdefault("gap", {})
+        if not g.get("moved") or g.get("keep"):
+            raise RangeError("no moved range to OK today")
+        g["ok"] = {"by": who, "t": ampm(now)}
+        _log(d, now, f"moved range OK'd ({SOURCE_WORD.get(who, who)})")
+        _save_day(d)
+        return d
+
+
+def gap_view(config: AppConfig, d: Optional[dict]) -> Optional[dict]:
+    """The range card's gap line: None on a day without a gap step."""
+    g = (d or {}).get("gap") or {}
+    res = g.get("final") or g.get("open") or g.get("pre")
+    if not res:
+        return None
+    c = config.options
+    stage = "final" if g.get("final") else "at the open" if g.get("open") else "proposed (pre-open)"
+    return {"stage": stage, "move": bool(res.get("move")), "dir": res.get("dir"), "gap": res.get("gap"), "open": res.get("open"),
+            "why": res.get("why"), "src": res.get("src") or {}, "saved": g.get("saved"), "t": res.get("t"),
+            "keep": g.get("keep"), "ok": g.get("ok"), "ask": bool(c.gap_ask), "entry_from": ampm(c.gap_entry_from),
+            "final_at": ampm(c.gap_final_at), "levels": (g.get("levels") or [])[:40], "pre_note": (g.get("pre") or {}).get("why")
+            if not (g.get("pre") or {}).get("move") else None}
+
+
 def _auto_range(config: AppConfig, client, d: dict, now: datetime) -> bool:
     """range_at: today's NIFTY high / low becomes the next trading day's range (unless that day already has an edit)."""
     hi, lo = d.get("day_hi"), d.get("day_lo")
@@ -1027,6 +1235,19 @@ def range_buttons(rng: Optional[dict]) -> list:
     return rows
 
 
+def gap_buttons(data: dict) -> list:
+    """Under a moved range: Edit high / low, Keep the saved range (and ✅ Use it with Ask me on)."""
+    rg, sv = data.get("range") or {}, data.get("saved") or {}
+    rows = [[(f"⬆️ Edit high {num(rg.get('high'))}", None, "nr:hi"), (f"⬇️ Edit low {num(rg.get('low'))}", None, "nr:lo")],
+            [(f"↩ Keep saved {num(sv.get('low'))}–{num(sv.get('high'))}", None, "nr:saved")]]
+    if data.get("ask") and data.get("stage") == "final":
+        rows.insert(0, [(f"✅ Use it {num(rg.get('low'))}–{num(rg.get('high'))}", None, "nr:use")])
+    url = website_url()
+    if url:
+        rows[-1].append(("🌐 Open on website", url))
+    return rows
+
+
 def send_pending(config: AppConfig, notifier, now: Optional[datetime] = None) -> int:
     """Send the alerts recorded on today's and the range day's rows, each once (the notifier keeps the key). Telegram
     switched off: they are marked handled, nothing goes."""
@@ -1046,7 +1267,8 @@ def send_pending(config: AppConfig, notifier, now: Optional[datetime] = None) ->
                 ok = False
                 if config.options.telegram and getattr(notifier, "ready", False):
                     html = msg.nrange_alert(a, config)
-                    buttons = range_buttons((a.get("data") or {}).get("range")) if a["kind"] == "range" else None
+                    buttons = range_buttons((a.get("data") or {}).get("range")) if a["kind"] == "range" else \
+                        gap_buttons(a.get("data") or {}) if a["kind"] == "gap" and ((a.get("data") or {}).get("res") or {}).get("move") else None
                     if html:
                         ok = notifier.send(f"{day}|nr-{a['key']}", "real", html, buttons=buttons)
                         n += int(bool(ok))
@@ -1090,6 +1312,8 @@ def _src_label(r: Optional[dict]) -> str:
         return "—"
     if r.get("source") == "auto":
         return "auto" + (" (reset)" if r.get("reset") else "")
+    if r.get("source") == "gap":
+        return "gap range" + (f" · {r['t']}" if r.get("t") else "") + (f" · your {' & '.join(r['fixed'])}" if r.get("fixed") else "")
     return f"you · {SOURCE_WORD.get(r.get('source'), r.get('source'))}" + (f" · {r['t']}" if r.get("t") else "")
 
 
@@ -1114,7 +1338,8 @@ def range_view(config: AppConfig, d: dict) -> dict:
     return {"day": d["day"], "day_label": day_label(d["day"]), "high": hi, "low": lo, "width": round(hi - lo, 2) if hi and lo else None,
             "source": r.get("source"), "set_by": _src_label(r), "auto": {"high": a.get("high"), "low": a.get("low"), "label": auto_label},
             "locked": bool(d.get("locked")), "locked_t": d.get("locked_t"), "editable": not d.get("locked"),
-            "history": [_hist_text(h) for h in d.get("history") or []], "skip": d.get("skip")}
+            "history": [_hist_text(h) for h in d.get("history") or []], "skip": d.get("skip"), "fixed": list(r.get("fixed") or []),
+            "gap": gap_view(config, d)}
 
 
 def _trade_line(t: Optional[dict]) -> Optional[str]:
@@ -1238,7 +1463,16 @@ def chart_view(d: dict, ts: list[dict]) -> dict:
                           "label": f"{t.get('exit_t')} {WHY.get(t.get('why'), t.get('why'))}"})
     return {"day_label": day_label(d["day"]), "candles": [{**k, "label": ampm(k["t"]).replace(" AM", "").replace(" PM", "")} for k in d.get("candles") or []],
             "range": {"high": r.get("high"), "low": r.get("low")} if r else None, "lines": lines, "marks": marks,
-            "back_inside": d.get("back_inside")}
+            "back_inside": d.get("back_inside"), "saved": _saved_band(d)}
+
+
+def _saved_band(d: dict) -> Optional[dict]:
+    """The saved range drawn faint behind a moved (gap) range."""
+    g, r = d.get("gap") or {}, d.get("range") or {}
+    sv = g.get("saved")
+    if not sv or g.get("keep") or (sv.get("high"), sv.get("low")) == (r.get("high"), r.get("low")):
+        return None
+    return {"high": sv["high"], "low": sv["low"]}
 
 
 def chart_data(config: AppConfig, day: Optional[str] = None, now: Optional[datetime] = None) -> dict:
@@ -1276,7 +1510,8 @@ def chart_data(config: AppConfig, day: Optional[str] = None, now: Optional[datet
     return {"day": day, "day_label": day_label(day), "candle_min": int(c.candle_min), "start": "09:15", "end": max(end, "09:30"),
             "time_exit": c.time_exit, "live": live,
             "candles": [{"t": k["t"], "e": k["e"], "o": k["o"], "h": k["h"], "l": k["l"], "c": k["c"]} for k in d.get("candles") or []],
-            "range": {"high": r.get("high"), "low": r.get("low")} if r.get("high") else None,
+            "range": {"high": r.get("high"), "low": r.get("low")} if r.get("high") else None, "saved": _saved_band(d),
+            "gap": (gap_view(config, d) or {}).get("why") if _saved_band(d) else None,
             "trades": out, "now": {"e": now.strftime("%H:%M"), "spot": spot} if live else None,
             "back_inside": d.get("back_inside"), "next": _next_range(config, day, now)}
 

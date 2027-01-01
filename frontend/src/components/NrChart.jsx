@@ -77,6 +77,7 @@ function Panels({ c, W, phone }) {
   const ts = c.trades || [];
   const tr = ts.find((t) => t.state === 'open') || ts[ts.length - 1] || null;
   const nx = c.next && N(c.next.high) != null && N(c.next.low) != null ? c.next : null;   // outside market hours: the next day's range
+  const sv = !nx && rg && c.saved && N(c.saved.high) != null ? c.saved : null;   // a gap day: the saved range, faint behind the moved one
   const L = 8, R = W - 46, AX = 22;
   const RD = nx ? L + (R - L) * (phone ? 0.6 : 0.5) : R, GW = phone ? 16 : 30, NX0 = RD + GW;   // the session · the closed strip · the next day
   const H1 = phone ? 250 : 300, H2 = tr ? (phone ? 190 : 210) : 0, GAP = tr ? 26 : 0;
@@ -87,7 +88,8 @@ function Panels({ c, W, phone }) {
   const cm = +c.candle_min || 3;
   const step = (RD - L) * cm / (m1 - m0);
   // the top panel
-  const v1 = [...cs.flatMap((k) => [k.h, k.l]), ...(rg ? [rg.high, rg.low] : []), ...ts.flatMap((t) => [t.stop_lvl, t.target_lvl, t.nifty_in]), ...(nx ? [nx.high, nx.low] : [])];
+  const v1 = [...cs.flatMap((k) => [k.h, k.l]), ...(rg ? [rg.high, rg.low] : []), ...ts.flatMap((t) => [t.stop_lvl, t.target_lvl, t.nifty_in]), ...(nx ? [nx.high, nx.low] : []),
+    ...(sv ? [sv.high, sv.low].filter((v) => Math.abs(v - (rg.high + rg.low) / 2) < 260) : [])];
   if (!cs.length && !rg && !nx) return <p className="muted small rempty">No candles yet · the chart fills from 9:15 AM ({c.day_label}).</p>;
   const [lo1, hi1] = scale(v1.length ? v1 : [0, 1], 0.06);
   const T1 = 22, B1 = H1 - 6;
@@ -122,10 +124,13 @@ function Panels({ c, W, phone }) {
     <text x={L} y={14} fontSize="12" style={{ fill: C.text }}>NIFTY · {cm}-min{c.live ? '' : ` · ${c.day_label}`}</text>
     {niceTicks(lo1, hi1, phone ? 4 : 5).map((v) => <g key={`a${v}`}><line x1={L} x2={R} y1={y1(v)} y2={y1(v)} style={{ stroke: 'var(--rowline)' }} />
       <text x={W - 4} y={y1(v) + 3.5} textAnchor="end" fontSize={fs} style={{ fill: C.mut }}>{f0(v)}</text></g>)}
+    {sv && [sv.high, sv.low].filter((v) => v >= lo1 && v <= hi1).map((v, i) => <g key={`sv${i}`}>
+      <line x1={L} x2={RD} y1={y1(v)} y2={y1(v)} style={{ stroke: C.mut }} strokeOpacity={0.55} strokeDasharray="2 4" />
+      <text x={RD - 4} y={y1(v) - 3} textAnchor="end" fontSize={fs - 0.5} style={{ fill: C.mut }}>saved {i ? 'low' : 'high'} {f0(v)}</text></g>)}
     {rg && <><rect x={L} y={y1(rg.high)} width={RD - L} height={Math.max(1, y1(rg.low) - y1(rg.high))} style={{ fill: C.blue, fillOpacity: nx ? 0.05 : 0.09 }} />
       <line x1={L} x2={RD} y1={y1(rg.high)} y2={y1(rg.high)} style={{ stroke: C.blue }} strokeOpacity={nx ? 0.6 : 1} strokeDasharray="5 4" />
       <line x1={L} x2={RD} y1={y1(rg.low)} y2={y1(rg.low)} style={{ stroke: C.blue }} strokeOpacity={nx ? 0.6 : 1} strokeDasharray="5 4" />
-      <text x={L + 4} y={y1(rg.high) - 4} fontSize={fs} style={{ fill: C.blue }}>{nx ? (phone ? `${c.day_label.split(' ')[0]} range` : `${c.day_label.split(' ')[0]} range ${f0(rg.low)}–${f0(rg.high)}`) : `range high ${f0(rg.high)}`}</text>
+      <text x={L + 4} y={y1(rg.high) - 4} fontSize={fs} style={{ fill: C.blue }}>{nx ? (phone ? `${c.day_label.split(' ')[0]} range` : `${c.day_label.split(' ')[0]} range ${f0(rg.low)}–${f0(rg.high)}`) : `${sv ? 'gap range' : 'range'} high ${f0(rg.high)}`}</text>
       {!nx && <text x={L + 4} y={y1(rg.low) - 4} fontSize={fs} style={{ fill: C.blue }}>range low {f0(rg.low)}</text>}</>}
     {nx && <NextBand nx={nx} c={c} cs={cs} x={x} nxX={nxX} y1={y1} step={step} RD={RD} NX0={NX0} R={R} T1={T1} B1={B1} fs={fs} phone={phone} uid={uid} />}
     {ts.map((t) => {

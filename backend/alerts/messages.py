@@ -908,6 +908,11 @@ def nrange_alert(a: dict, config=None) -> Optional[str]:
         if k == "auto_range":
             return (f"📦 {_opt_head('range for ' + _day_label(d.get('for')))} · <b>{_rng(d.get('range'))}</b> · today's high / low at "
                     f"{escape(d.get('t') or '')} · change it tomorrow from the 9:15 AM alert or the website")
+        if k == "gap":
+            return nrange_gap(d)
+        if k == "gap_keep":
+            who = "no answer by the first entry time" if d.get("who") == "no answer" else "on the website"
+            return f"↩ {_opt_head('gap range undone', _day_label(d.get('day')))} · {escape(who)} · the saved range <b>{_rng(d.get('range'))}</b> is used today"
         if k == "web_range":
             r, o = d.get("range") or {}, d.get("old") or {}
             was = f" (was {_rng(o)})" if o and (o.get("high"), o.get("low")) != (r.get("high"), r.get("low")) else ""
@@ -916,6 +921,29 @@ def nrange_alert(a: dict, config=None) -> Optional[str]:
     except (KeyError, TypeError, ValueError):
         pass
     return None
+
+
+def nrange_gap(d: dict) -> str:
+    """🧭 The gap range: the pre-open proposal, the open, the final range (what moved, where each side came from)."""
+    res, rg, sv = d.get("res") or {}, d.get("range") or {}, d.get("saved") or {}
+    st = d.get("stage")
+    head = {"pre": "gap range proposed (pre-open)", "open": "gap range at the open", "final": "gap range final"}.get(st, "gap range")
+    if not res.get("move"):
+        return (f"🧭 {_opt_head(head, _day_label(d.get('day')))}\n{escape(res.get('why') or '')}\n"
+                f"range <b>{_rng(rg)}</b> (the saved range)")
+    g = res.get("gap") or 0
+    src = res.get("src") or {}
+    lines = [f"🧭 {_opt_head(head, _day_label(d.get('day')))}",
+             f"Gap {'up' if g > 0 else 'down'} <b>{'+' if g > 0 else ''}{g:,.0f}</b> · open {_lvl(res.get('open'))} · saved {_rng(sv)}",
+             f"range <b>{_rng(rg)}</b> · {_lvl((rg.get('high') or 0) - (rg.get('low') or 0))} pts",
+             f"⬆️ CE above {_lvl(rg.get('high'))} · {escape(src.get('high') or '')}",
+             f"⬇️ PE below {_lvl(rg.get('low'))} · {escape(src.get('low') or '')}"]
+    if st != "final":
+        lines.append(f"final at {escape(ampm(d.get('final_at') or '09:20'))} · first entry from {escape(ampm(d.get('entry_from') or '09:25'))}")
+    else:
+        lines.append(f"first entry from {escape(ampm(d.get('entry_from') or '09:25'))}" + (" · tap ✅ Use it, or the saved range is used" if d.get("ask") else ""))
+    lines.append("Edit high / low or keep the saved range until the first entry.")
+    return "\n".join(lines)
 
 
 def nrange_status(s: dict) -> str:

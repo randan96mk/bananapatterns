@@ -404,7 +404,7 @@ def check_ai_times(sec: "AIConfig") -> None:
             raise ValueError(f"time {getattr(sec, f)!r} must be HH:MM")
 
 
-OPTIONS_TIMES = ("range_at", "alert_at", "watch_from", "last_entry", "time_exit")
+OPTIONS_TIMES = ("range_at", "alert_at", "watch_from", "last_entry", "time_exit", "gap_final_at", "gap_entry_from")
 OPTIONS_CANDLES = (1, 3, 5, 15)
 
 
@@ -440,6 +440,19 @@ def check_options_times(sec: "OptionsConfig") -> None:
         raise ValueError("the day loss cap must be 0 (off) or more")
     if str(sec.kite_product) not in ("MIS", "NRML"):
         raise ValueError("kite_product must be MIS or NRML")
+    if str(sec.gap_mode) not in ("off", "levels", "first5"):
+        raise ValueError("gap range must be off, levels or first5")
+    for f in ("gap_min_pts", "gap_level_min", "gap_level_max", "gap_fallback_pts", "gap_width_min", "gap_width_max"):
+        if not float(getattr(sec, f)) > 0:
+            raise ValueError(f"{f} must be above 0")
+    if not float(sec.gap_level_min) < float(sec.gap_level_max):
+        raise ValueError("the nearest level distance must be under the max distance")
+    if not float(sec.gap_width_min) < float(sec.gap_width_max):
+        raise ValueError("the min width must be under the max width")
+    if not 1 <= int(sec.gap_lookback) <= 10:
+        raise ValueError("look back must be 1-10 sessions")
+    if not hm("09:16") <= hm(sec.gap_final_at) <= hm(sec.gap_entry_from) < hm(sec.last_entry):
+        raise ValueError("gap: final range from 9:16, no later than the gap-day first entry, and that before the last entry")
 
 
 @dataclass
@@ -472,6 +485,24 @@ class OptionsConfig:
     kite_product: str = "MIS"              # Real: the Kite product (MIS: intraday; nothing is held overnight)
     telegram: bool = True                  # the 9:15 range alert, entries, exits, no-trade days
     kill: bool = False                     # closes an open position at once; no new entries while on
+    # 🧭 the gap range (backend/options/gaprange.py): NIFTY opens gap_min_pts past an edge → the range moves that way
+    gap_mode: str = "levels"               # off · levels (nearest chart levels) · first5 (the 9:15–9:20 high / low)
+    gap_min_pts: float = 30.0              # the open must be this far past the range edge
+    gap_level_min: float = 20.0            # a level closer than this to the open is skipped
+    gap_level_max: float = 100.0           # ... further than this is too far: that side uses the first 5 minutes
+    gap_fallback_pts: float = 40.0         # the first 5 minutes also too close: open ± this
+    gap_width_min: float = 40.0            # narrower: the next level out (or the near side ∓ this)
+    gap_width_max: float = 150.0           # wider: the far side is pulled in to this from the near side
+    gap_lookback: int = 5                  # sessions the levels come from
+    gap_lv_days: bool = True               # past days' highs / lows
+    gap_lv_swings: bool = True             # 15-minute swing highs / lows
+    gap_lv_close: bool = True              # yesterday's close
+    gap_lv_pivots: bool = True             # floor pivots R1 R2 S1 S2
+    gap_lv_round: bool = False             # round 100s
+    gap_preopen: bool = True               # a proposed range at 9:08 AM (when Kite shows the pre-open price)
+    gap_final_at: str = "09:20"            # the range is final here (the first 5 minutes are in)
+    gap_entry_from: str = "09:25"          # gap days: no entry before this candle close
+    gap_ask: bool = False                  # gap days: no entry until the moved range is OK'd (no answer: the saved range)
 
 
 @dataclass
