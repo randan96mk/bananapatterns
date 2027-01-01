@@ -361,3 +361,28 @@ def test_the_stream_never_takes_the_order_lock(monkeypatch):
     t.fire([{"instrument_token": _opt_token(KEY12), "last_price": 262.0}])
     s.drain(at("09:44"))
     assert held == [False] and hid in s.evaluated
+
+
+def test_the_range_breakout_trade_rides_the_stream_even_with_tips_streaming_off(monkeypatch):
+    """🧩 An open NIFTY range breakout trade: the socket carries NIFTY (Tips hints stay on their poll) and each tick goes
+    to rangebrk.on_ticks; with no open trade and the switch off, no stream."""
+    from backend.options import rangebrk as rb
+    keys, got = ["NSE:NIFTY 50"], []
+    monkeypatch.setattr(rb, "stream_keys", lambda: list(keys))
+    monkeypatch.setattr(rb, "on_ticks", lambda state, prices, mono, now=None: got.append(prices))
+    monkeypatch.setattr(qs, "STREAM", None)
+    FakeTicker.made = []
+    c, w = cfg(), _world(**{KEY12: 280.0, SPOT_BN: 50200.0})
+    c.tips.quote_stream = False
+    seed(c, w)
+    state = SimpleNamespace(config=c, client=w, token_valid=lambda: True, tips_stream=None, tips_stream_ok=True)
+    assert qs.ensure(state, FakeTicker) is not None
+    s = qs.STREAM
+    s.clock, s.now_fn = Clock(), (lambda: at("09:44"))
+    t = _connected(s, at("09:44"))
+    assert t.subs == {256265} and s.routes == {}                         # NIFTY only; the Tips hint keeps its poll
+    t.fire([{"instrument_token": 256265, "last_price": 25301.5}])
+    s.drain(at("09:44"))
+    assert got == [{"NSE:NIFTY 50": 25301.5}]
+    keys.clear()                                                         # the trade closed
+    assert qs.ensure(state, FakeTicker) is None and qs.STREAM is None

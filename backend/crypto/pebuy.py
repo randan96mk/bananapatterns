@@ -624,6 +624,11 @@ class PeBuy(dh.DeltaErrors):
             _update(t["id"], **kw)
             t.update(kw)
         reason = force or (None if t.get("exit_error") else self._reason(t, q["mark"] if q else None, now))
+        if reason is None and t.get("mode") != "real":            # paper: a touch between the checks (1m mark candles)
+            hit = dx.paper_touch(t, dx.mark_extremes(self.client, t, now), short=False)
+            if hit:
+                reason, lvl = hit
+                q = {**(q or {}), "bid": lvl, "ask": lvl, "mark": lvl}
         if reason is None and t.get("mode") == "real":
             m = q["mark"] if q else None
             reason = delta_guard(self, t, now, m, f"pebuy:{t['id']}", "sell", t["size"], t.get("delta_sl"),

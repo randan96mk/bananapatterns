@@ -88,3 +88,29 @@ def test_service_tick_processes_each_closed_candle_once(monkeypatch):
         svc.tick()
     svc._error(feed.FeedError("HTTP 502"))
     assert svc.errors == 1 and "502" in feed.saved_health()["last_error"]
+
+
+def test_paper_touch_between_checks_uses_the_mark_candles():
+    """Paper legs: the 1-minute MARK candles since the entry catch a stop / target touched between two ~5 s checks."""
+    from backend.crypto import pebuy_delta as dx
+
+    class C:
+        def __init__(self, rows):
+            self.rows, self.asked = rows, []
+
+        def candles(self, symbol, res, start, end):
+            self.asked.append((symbol, res, start))
+            return self.rows
+
+    dx._mx.clear()
+    leg = {"id": 1, "mode": "paper", "symbol": "C-BTC-50000-020127", "entry_at": 1000, "stop_px": 210.0, "target_px": 10.5}
+    c = C([{"t": 960, "h": 999, "l": 0.1}, {"t": 1020, "h": 150, "l": 40}, {"t": 1080, "h": 215, "l": 60}])
+    ext = dx.mark_extremes(c, leg, 1100)
+    assert ext == (215, 40) and c.asked == [("MARK:C-BTC-50000-020127", "1m", 1020)]      # the entry's own minute is left out
+    assert dx.paper_touch(leg, ext, short=True) == ("stop", 210.0)
+    assert dx.mark_extremes(c, leg, 1105) == (215, 40) and len(c.asked) == 1                # at most every MX_EVERY_S
+    assert dx.mark_extremes(c, {**leg, "mode": "real"}, 1200) is None                        # Delta holds a REAL leg's orders
+    buy = {"stop_px": 600.0, "target_px": 1800.0, "max_loss_px": 700.0}
+    assert dx.paper_touch(buy, (1850, 900), short=False) == ("target", 1800.0)
+    assert dx.paper_touch(buy, (1850, 650), short=False) == ("max_loss", 700.0)              # the loss side first
+    assert dx.paper_touch(buy, (1500, 900), short=False) is None

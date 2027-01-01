@@ -173,8 +173,8 @@ def test_schedule():
     assert real.due(at(9, 10), c, set(), True, None) == ["real_preview"]                       # the morning reminder
     assert real.due(at(9, 10), c, {"real_preview"}, True, None) == []
     assert real.due(at(9, 16), c, set(), True, None) == ["real_send", "real_stops"]
-    assert real.due(at(9, 20), c, {"real_send"}, True, at(9, 16)) == []
-    assert real.due(at(9, 21), c, {"real_send"}, True, at(9, 16)) == ["real_stops"]                 # every 5 min
+    assert real.due(at(9, 16), c, {"real_send"}, True, at(9, 16)) == []
+    assert real.due(at(9, 17), c, {"real_send"}, True, at(9, 16)) == ["real_stops"]                 # every 1 min
     assert real.due(at(15, 31), c, set(), True, None) == [] and real.due(at(9, 16), c, set(), False, None) == []
 
 

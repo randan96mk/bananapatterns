@@ -47,6 +47,8 @@ class World:
 
     def __call__(self, url, params):
         if url.endswith("/history/candles"):
+            if str(params.get("symbol", "")).startswith("MARK:"):       # a paper leg's mark candles: none unless a test sets them
+                return {"result": getattr(self, "mark_rows", [])}
             return hours(260, self.ema_close)
         if url.endswith("/v2/tickers"):
             return {"success": True, "result": self.chain}
