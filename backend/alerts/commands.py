@@ -377,7 +377,8 @@ class BotCommands:
         return notifier.send(f"bot|{uuid.uuid4().hex}", "bot", html, buttons=[[("✅ Confirm", None, "nr:ok"), ("↩ Cancel", None, "nr:no")]])
 
     def nrange_button(self, arg: str, notifier: Notifier) -> str:
-        """nr:keep · nr:hi · nr:lo · nr:skip · nr:ok · nr:no (the 9:15 AM range alert and the proposal under it)."""
+        """nr:keep · nr:hi · nr:lo · nr:skip · nr:ok · nr:no (the 9:15 AM range alert and the proposal under it) · nr:saved ·
+        nr:use (the gap range)."""
         from backend.options import rangebrk as rb
         cfg, now = self.state.config, self.clock()
         day = rb.range_day(cfg, now).isoformat()
@@ -401,6 +402,22 @@ class BotCommands:
             rb.skip_today(cfg, True, "telegram", now)
             self._say(notifier, f"⏸ No entries {msg.escape(rb.day_label(day))} · an open position keeps its exits · undo on the website")
             return "Skipped today"
+        if arg == "saved":
+            try:
+                d = rb.keep_saved(cfg, "telegram", now)
+            except ValueError as exc:
+                self._say(notifier, f"⚠️ {msg.escape(str(exc))}")
+                return "Not changed"
+            self._say(notifier, f"↩ Gap range undone · the saved range <b>{rb.num(d['range']['low'])} – {rb.num(d['range']['high'])}</b> is used today")
+            return "Saved range kept"
+        if arg == "use":
+            try:
+                rb.gap_ok(cfg, "telegram", now)
+            except ValueError as exc:
+                self._say(notifier, f"⚠️ {msg.escape(str(exc))}")
+                return "Not changed"
+            self._say(notifier, f"✅ Moved range OK · {rng} · entries from {msg.escape(ampm(cfg.options.gap_entry_from))}")
+            return "OK"
         if arg == "ok":
             before = dict(r)
             try:

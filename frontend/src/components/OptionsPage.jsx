@@ -80,9 +80,32 @@ function RangeCard({ d, busy, run }) {
       <button type="button" className="btn small" disabled={busy || locked || !dirty} onClick={save}>Save range</button></div>
     <div className="pe-r"><span className="k">{e.skip ? `⏸ Skipped (${e.skip.by === 'telegram' ? 'Telegram' : 'website'} ${e.skip.t || ''})` : 'No entries this day'}</span>
       <button type="button" className="btn ghost small" disabled={busy || !d} onClick={skip}>{e.skip ? 'Undo skip' : 'Skip this day'}</button></div>
+    {e.gap ? <GapBlock g={e.gap} locked={locked} busy={busy} run={run} /> : null}
     {d?.edit_is_next && d?.range?.high ? <div className="rnote">After 3:20 PM edits are for {e.day_label}; today ({d.range.day_label}) ran on {f0(d.range.low)} – {f0(d.range.high)}.</div> : null}
     <div className="rnote or-hist">{(e.history || []).length ? e.history.slice(-5).map((h, i) => <span key={i}>{h}</span>)
       : 'Edit here or in Telegram (⬆️ Edit high · ⬇️ Edit low, or type “high 25760”); the last save wins.'}</div>
+  </div>;
+}
+
+// 🧭 A gap day: how far NIFTY opened past the saved range, where each side of the moved range came from, the saved
+// range struck through, and ↩ Keep saved range / ✅ Use it (Ask me on) until the first entry
+function GapBlock({ g, locked, busy, run }) {
+  const up = N(g.gap) > 0;
+  const keep = () => window.confirm(`Keep the saved range ${f0(g.saved?.low)} – ${f0(g.saved?.high)} today?`) && run(api.optionsGapKeep);
+  const head = g.keep ? `gap range undone · ${g.keep.by === 'no answer' ? 'no answer' : g.keep.by === 'telegram' ? 'Telegram' : 'website'} ${g.keep.t || ''}`
+    : g.move ? `GAP ${up ? 'UP +' : 'DOWN '}${f0(g.gap)} · ${g.stage} ${g.t || ''}` : `no gap move · ${g.stage} ${g.t || ''}`;
+  return <div className="or-gap">
+    <div className="pe-r"><span className="k">🧭 Gap range</span><b className={g.keep ? 'muted' : 'warn'}>{head}</b></div>
+    {g.move && !g.keep ? <>
+      <div className="pe-r"><span className="k">Top (CE above)</span><span className="mono or-src">{g.src?.high || '—'}</span></div>
+      <div className="pe-r"><span className="k">Bottom (PE below)</span><span className="mono or-src">{g.src?.low || '—'}</span></div>
+      <div className="pe-r"><span className="k">Saved range</span><s className="mono muted">{f0(g.saved?.low)} – {f0(g.saved?.high)}</s></div>
+      <div className="pe-r"><span className="k">First entry</span><span className="mono">from {g.entry_from}{g.ask ? (g.ok ? ' · OK’d' : ' · waits for your OK') : ''}</span></div>
+      <div className="pe-r or-btns"><span className="k" />
+        <button type="button" className="btn ghost small" disabled={busy || locked} onClick={keep}>↩ Keep saved range</button>
+        {g.ask && !g.ok ? <button type="button" className="btn small" disabled={busy || locked} onClick={() => run(api.optionsGapOk)}>✅ Use it</button> : null}</div>
+    </> : <div className="rnote">{g.why}</div>}
+    {g.pre_note ? <div className="rnote">{g.pre_note}</div> : null}
   </div>;
 }
 
@@ -184,6 +207,9 @@ function Position({ p, busy, onExit }) {
 
 const RULE_HINT = 'edit here · Save · applies from the next entry';
 
+const GAP_LV = [['gap_lv_days', 'Levels · day highs / lows'], ['gap_lv_swings', 'Levels · 15-min swings'], ['gap_lv_close', "Levels · yesterday's close"],
+  ['gap_lv_pivots', 'Levels · pivots R1 R2 S1 S2'], ['gap_lv_round', 'Levels · round 100s']];
+
 function Rules({ d, busy, run }) {
   const saved = d?.rules;
   const [v, setV] = useState(saved || {});
@@ -227,6 +253,26 @@ function Rules({ d, busy, run }) {
         <span key={n}><Switch on={!!days[i]} disabled={busy || !d} onChange={(x) => set('days', days.map((y, j) => (j === i ? x : y)))} title={n} /><small>{n}</small></span>))}</span></div>
       <div className="pe-r"><span className="k">{dirty ? 'not saved yet' : ''}</span>
         <button type="button" className="btn ghost small" disabled={busy || !d} onClick={reset}>Reset</button>
+        <button type="button" className="btn small" disabled={busy || !dirty} onClick={save}>Save</button></div>
+    </div>
+    <div className="rpanel pe-p">
+      <div className="ph"><b>🧭 Gap range</b><span className="r">NIFTY opens past the range → it moves that way</span></div>
+      <div className="pe-r"><span className="k">Move the range on a gap</span>
+        <select className="pe-in" value={v.gap_mode || 'levels'} disabled={busy || !d} onChange={(e) => set('gap_mode', e.target.value)} aria-label="gap_mode">
+          <option value="off">off</option><option value="levels">levels</option><option value="first5">5 min</option></select></div>
+      <div className="pe-r"><span className="k">Minimum gap · points</span>{inp('gap_min_pts')}</div>
+      <div className="pe-r"><span className="k">Nearest level at least · points</span>{inp('gap_level_min')}</div>
+      <div className="pe-r"><span className="k">Max distance from the open · points</span>{inp('gap_level_max')}</div>
+      <div className="pe-r"><span className="k">Fallback · open ± points</span>{inp('gap_fallback_pts')}</div>
+      <div className="pe-r"><span className="k">Min width · points</span>{inp('gap_width_min')}</div>
+      <div className="pe-r"><span className="k">Max width · points</span>{inp('gap_width_max')}</div>
+      <div className="pe-r"><span className="k">Look back · sessions</span>{inp('gap_lookback')}</div>
+      {GAP_LV.map(([k, n]) => <div className="pe-r" key={k}><span className="k">{n}</span><Switch on={!!v[k]} disabled={busy || !d} onChange={(x) => set(k, x)} title={n} /></div>)}
+      <div className="pe-r"><span className="k">Proposal at the pre-open (9:08)</span><Switch on={!!v.gap_preopen} disabled={busy || !d} onChange={(x) => set('gap_preopen', x)} title="pre-open" /></div>
+      <div className="pe-r"><span className="k">Range final at</span>{inp('gap_final_at')}</div>
+      <div className="pe-r"><span className="k">Gap-day first entry from</span>{inp('gap_entry_from')}</div>
+      <div className="pe-r"><span className="k">Ask me before using a moved range</span><Switch on={!!v.gap_ask} disabled={busy || !d} onChange={(x) => set('gap_ask', x)} title="ask" /></div>
+      <div className="pe-r"><span className="k">{dirty ? 'not saved yet' : 'your edits are never moved'}</span>
         <button type="button" className="btn small" disabled={busy || !dirty} onClick={save}>Save</button></div>
     </div>
   </div>;

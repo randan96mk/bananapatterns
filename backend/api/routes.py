@@ -992,6 +992,29 @@ def options_range_reset():
     return rb.state(st.config)
 
 
+@router.post("/options/gap/keep")
+def options_gap_keep():
+    """↩ Keep the saved range: the gap move is undone for the day (until the first entry)."""
+    rb, st = _rb(), S()
+    try:
+        rb.keep_saved(st.config, "web")
+    except ValueError as exc:
+        raise HTTPException(400, str(exc))
+    rb.send_soon(st.config)
+    return rb.state(st.config)
+
+
+@router.post("/options/gap/ok")
+def options_gap_ok():
+    """✅ Use the moved range (with Ask me on: entries may start from the gap-day first entry time)."""
+    rb, st = _rb(), S()
+    try:
+        rb.gap_ok(st.config, "web")
+    except ValueError as exc:
+        raise HTTPException(400, str(exc))
+    return rb.state(st.config)
+
+
 @router.post("/options/skip")
 def options_skip(on: bool = True):
     """⏸ Skip today (on) / undo (off): no entries on the range day; an open position keeps its exits."""
